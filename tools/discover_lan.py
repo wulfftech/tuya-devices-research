@@ -17,7 +17,7 @@ source port) -- bind 0.0.0.0:7000 before probing.
 
 Modes:
   listen [seconds]           passive capture (nothing sent; ~1 frame/75s cadence)
-  probe [--ip 192.168.77.1] [--broadcast 192.168.77.255] [--wait 8]
+  probe [--ip 192.168.1.100] [--broadcast 192.168.1.255] [--wait 8]
                              seal + send a fresh probe, print/reply-unseal replies
   unseal <hexframe> [<hexframe> ...]
                              offline unseal of saved frames
@@ -163,7 +163,7 @@ def main():
         mode_listen(int(args[1]) if len(args) > 1 else 120)
         return 0
     if args[0] == "probe":
-        ip, bcast, wait = "192.168.77.1", "192.168.77.255", 8.0
+        ip, bcast, wait = "192.168.1.100", "192.168.1.255", 8.0
         rest = args[1:]
         i = 0
         while i < len(rest):

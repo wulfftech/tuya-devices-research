@@ -150,11 +150,11 @@ USAGE
   python tools/owner_reflash.py localkey --device-id <id>
 
   # 2. dry run -- build and print the frames, send nothing
-  python tools/owner_reflash.py run --host 192.168.20.61 \
+  python tools/owner_reflash.py run --host 192.168.1.50 \
       --localkey '<key>' --image ./openbeken.bin --dry-run
 
   # 3. live
-  python tools/owner_reflash.py run --host 192.168.20.61 \
+  python tools/owner_reflash.py run --host 192.168.1.50 \
       --localkey '<key>' --image ./openbeken.bin
 
 No `--serve` needed for the LAN entrypoint: the device requests chunks over

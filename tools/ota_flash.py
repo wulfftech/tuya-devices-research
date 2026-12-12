@@ -23,7 +23,7 @@ USAGE
 -----
   # plan only, no device contact, no keys needed
   "C:\\Program Files\\Python312\\python.exe" tools/ota_flash.py \
-      --host 192.168.20.48 --mac auto \
+      --host 192.168.1.50 --mac auto \
       --image served-images/RCZL-r34d-openbeken.bin --dry-run
 
   # live (localKey from the Tuya OpenAPI; secKey from the environment)
@@ -31,10 +31,10 @@ USAGE
   $env:TUYA_ACCESS_SECRET = '...'
   $env:OBK_SECKEY = '...'
   "C:\\Program Files\\Python312\\python.exe" tools/ota_flash.py \
-      --host 192.168.20.48 --device-id bf... --image served-images/RCZL-r34d-openbeken.bin --yes
+      --host 192.168.1.50 --device-id bf... --image served-images/RCZL-r34d-openbeken.bin --yes
 
   # live with keys already in hand
-  ... tools/ota_flash.py --host 192.168.20.48 --localkey '<lk>' \
+  ... tools/ota_flash.py --host 192.168.1.50 --localkey '<lk>' \
       --sec-key '<sk>' --image ... --yes
 
 The unit must be activated and on the LAN (this is the Tier-2/Tier-1 activated

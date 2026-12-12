@@ -46,8 +46,8 @@ copy of this file still runs with no dependencies.
 
 USAGE
 -----
-    python tools/wedge_healthcheck.py --host 192.168.77.107
-    python tools/wedge_healthcheck.py --host 192.168.20.48 --wait 6
+    python tools/wedge_healthcheck.py --host 192.168.1.50
+    python tools/wedge_healthcheck.py --host 192.168.1.50 --wait 6
     python tools/wedge_healthcheck.py --host X --json      # for a wrapper to parse
     python tools/wedge_healthcheck.py --host X --firewall  # add/remove a scoped rule
 
@@ -115,8 +115,9 @@ def on_link(host):
     This matters because "cannot reach it" is not the same as "it is bricked".
     A host on a network this observer cannot route to looks identical to a dead
     unit from here, and reporting BRICKED for it would be a false diagnosis --
-    measured: probing Unit 4 (192.168.20.48) from the rig's 192.168.77.1
-    interface produced exactly that false positive before this check existed.
+    measured: probing a unit (10.0.0.50) from an observer interface on a
+    different subnet (192.168.1.1) produced exactly that false positive before
+    this check existed.
     """
     try:
         import ipaddress
@@ -286,7 +287,7 @@ def openbeken_info(host, timeout=3.0):
 
     OpenBeken binds only :80 -- it does not serve :6668 or answer UDP-7000, so
     the stock-firmware HEALTHY predicate can never match a unit this project has
-    successfully flashed. Measured: 192.168.20.48 (Unit 4) answers this while
+    successfully flashed. Measured: a flashed unit (10.0.0.50) answers this while
     reporting tcp_6668=reset, which the pre-OpenBeken classifier scored WEDGED.
     """
     conn = None
