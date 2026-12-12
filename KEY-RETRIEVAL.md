@@ -39,7 +39,9 @@ read the keys after it is back online in Smart Life.
   reach it until it has been added to the app at least once.
 - The plug on the same LAN segment as the machine running the tool.
 - Your Smart Life account email and password.
-- Python 3.12 with `cryptography` and `unicorn` installed.
+- Python 3.12, with the Route B dependencies installed: `pip install -r
+  requirements.txt` (that file also lists the Route A serial extras, which
+  Route B does not need).
 - The vendor sign material from the Smart Life Android APK, placed under
   `vendor/smartlife/`. This repo does not ship it; see below.
 
