@@ -1,11 +1,10 @@
-# Vendor sign material (Tuya's; not redistributed here). Supply your own copies
-# under vendor/smartlife/ -- see vendor/smartlife/README.md.
+# Vendor material under vendor/smartlife/. The signer's native libraries are
+# Tuya's compiled code and are not redistributed -- supply your own copies (see
+# vendor/smartlife/README.md). The two sign assets and the signing certificate
+# are shipped; raw APK containers are not.
 vendor/smartlife/*.so
-vendor/smartlife/*.der
-vendor/smartlife/*.zip
 vendor/smartlife/*.xapk
 vendor/smartlife/*.apk
-!vendor/smartlife/README.md
 
 # Operator-local state written by the tools (carries device keys)
 smartlife-devices.json

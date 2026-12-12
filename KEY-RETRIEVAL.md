@@ -42,8 +42,9 @@ read the keys after it is back online in Smart Life.
 - Python 3.12, with the Route B dependencies installed: `pip install -r
   requirements.txt` (that file also lists the Route A serial extras, which
   Route B does not need).
-- The vendor sign material from the Smart Life Android APK, placed under
-  `vendor/smartlife/`. This repo does not ship it; see below.
+- The signer's two native libraries from the Smart Life Android APK, placed
+  under `vendor/smartlife/`. This repo does not ship those; see below. The two
+  assets the signer reads and the app's signing certificate are already here.
 
 ## The vendor signer, and why you supply it
 
@@ -52,12 +53,14 @@ Smart Life app (`libthing_security.so`). Rather than reimplement that code, the
 tool runs the vendor's own library offline in an emulator: the same bytes go in
 and the same signature comes out, so no phone is involved.
 
-That library, its companion `libthing_security_algorithm.so`, two APK assets
-(`t_s.bmp`, `tecrkcehc_ext`) and the APK's signing certificate are Tuya's, and
-this repository does not redistribute them. Extract them from the Smart Life APK
-yourself and place them under `vendor/smartlife/`. The build these tools were
-written against is Smart Life 7.12.0, versionCode 874; the expected file names,
-sizes and hashes are in [`vendor/smartlife/README.md`](vendor/smartlife/README.md).
+That signing runs on two native libraries, `libthing_security.so` and its
+companion `libthing_security_algorithm.so`. Those are Tuya's compiled code, and
+this repository does not redistribute them: extract them from the Smart Life APK
+yourself and place them under `vendor/smartlife/`. The two assets the signer
+reads (`t_s.bmp`, `tecrkcehc_ext`) and the APK's signing certificate do ship
+here, so the libraries are the only thing you supply. The build these tools were
+written against is Smart Life 7.12.0, versionCode 874; the file names, sizes and
+hashes are in [`vendor/smartlife/README.md`](vendor/smartlife/README.md).
 
 ## The tool
 

@@ -102,8 +102,9 @@ Then the detail:
 Python 3.12. Install the tool dependencies with `pip install -r
 requirements.txt`. The phone-free key read and reflash (Route B) need only
 `cryptography` and `unicorn`; the serial dump and key-decode tools (Route A) add
-`pyserial` and `bk7231tools`. The vendor sign material for Route B is yours to
-supply; see [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md).
+`pyserial` and `bk7231tools`. Route B also needs the signer's two native
+libraries from the Smart Life APK, which you supply yourself; see
+[KEY-RETRIEVAL.md](KEY-RETRIEVAL.md).
 
 ## Scope
 
