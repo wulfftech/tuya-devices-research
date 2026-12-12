@@ -97,6 +97,14 @@ Then the detail:
 
 ![The board with the T1-2S-NL module removed: both relays, the BL0942 metering section, and the non-isolated power stage](images/board-overall.jpg)
 
+## Requirements
+
+Python 3.12. Install the tool dependencies with `pip install -r
+requirements.txt`. The phone-free key read and reflash (Route B) need only
+`cryptography` and `unicorn`; the serial dump and key-decode tools (Route A) add
+`pyserial` and `bk7231tools`. The vendor sign material for Route B is yours to
+supply; see [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md).
+
 ## Scope
 
 Two product families on two chips, plus a sensor on a third. This is not a
