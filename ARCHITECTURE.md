@@ -73,10 +73,10 @@ signature out, so no phone is in the loop. Everything else is ordinary
 owner-authenticated API use.
 
 The tool is `tools/smartlife_reflash.py`, and the procedure is in
-[KEY-RETRIEVAL.md](KEY-RETRIEVAL.md). The vendor library it runs is Tuya's and
-is not redistributed here; you extract it from the Smart Life APK yourself
-(`vendor/smartlife/`). This was built and tested against Smart Life only, not
-Arlec's Grid Connect build of the same app.
+[KEY-RETRIEVAL.md](KEY-RETRIEVAL.md). The vendor libraries it runs are Tuya's,
+shipped in the repo under `vendor/smartlife/` (taken from Smart Life 7.12.0).
+This was built and tested against Smart Life only, not Arlec's Grid Connect
+build of the same app.
 
 ```mermaid
 sequenceDiagram

@@ -1,8 +1,6 @@
-# Vendor material under vendor/smartlife/. The signer's native libraries are
-# Tuya's compiled code and are not redistributed -- supply your own copies (see
-# vendor/smartlife/README.md). The two sign assets and the signing certificate
-# are shipped; raw APK containers are not.
-vendor/smartlife/*.so
+# Vendor material under vendor/smartlife/. The signer's assets, certificate and
+# native libraries are all committed (see vendor/smartlife/README.md). Raw APK
+# containers are not -- no need to ship the whole app.
 vendor/smartlife/*.xapk
 vendor/smartlife/*.apk
 
