@@ -19,8 +19,8 @@ ones covered here:
 | `PC191HA Series 3` | CB2S | BK7231N | No | [SERIES-3.md](SERIES-3.md) |
 | `PC191HA Series 4` | T1-2S-NL | BK7238 | **Yes** | [SERIES-4.md](SERIES-4.md) |
 
-The Smart Life app tells you which one you have. Open the device and read its
-default name. If you have renamed it, the module silkscreen answers it:
+The Smart Life app tells you which one you have (in Australia Arlec ships the
+same Tuya app as Grid Connect). Open the device and read its default name. If you have renamed it, the module silkscreen answers it:
 `T1-2S-NL` is the Series 4, `CB2S` is the Series 2 or 3.
 
 Series 2 and Series 3 are one product separated by a firmware revision. They
@@ -73,6 +73,9 @@ Then the detail:
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): the plug's key material, what each key
   gates, and the two ways an owner recovers their own keys to reflash.
+- [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md): reading your device's `localKey` and
+  `secKey` in practice, by flash dump or from your Tuya account with the case
+  shut.
 - [HARDWARE.md](HARDWARE.md): module pinout, flash partition map, and the
   Series 4's confirmed pin roles.
 - [FLASHING.md](FLASHING.md): dumping stock firmware and flashing over serial.

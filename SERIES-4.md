@@ -40,7 +40,8 @@ safety rules: [FLASHING.md](FLASHING.md).
 **Route B: LAN OTA, no case open.** The device is told to fetch an image over
 its own local `:6668` session, and installs it into the app partition. This is
 Tuya's own update path, driven with the owner's own keys. The key model and
-why it works: [ARCHITECTURE.md](ARCHITECTURE.md).
+why it works: [ARCHITECTURE.md](ARCHITECTURE.md). How to read the keys it needs,
+either by dumping flash or from your account: [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md).
 
 ## What is proven
 
@@ -55,9 +56,10 @@ why it works: [ARCHITECTURE.md](ARCHITECTURE.md).
 | It reproduces | **Three separate units** reflashed with no case opened: two to OpenBeken, one from stock to ESPHome with the whole transfer captured on the wire |
 
 The `secKey` that signs the completion check is the one input the Tuya OpenAPI
-does not serve. It has to come from the app's own device record or the
-activation reply. That is the biggest usability cliff in the chain, and it is
-why the published tooling takes it as an argument rather than fetching it.
+does not serve. It comes from the app's own device record. `smartlife_reflash.py`
+reads it from your account along with `localKey`, with no case open
+([KEY-RETRIEVAL.md](KEY-RETRIEVAL.md)); the lower-level OTA tooling takes both
+keys as arguments, so a Route A flash dump feeds the same path.
 
 ## ESPHome as a second target
 

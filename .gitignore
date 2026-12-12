@@ -1,0 +1,17 @@
+# Vendor sign material (Tuya's; not redistributed here). Supply your own copies
+# under vendor/smartlife/ -- see vendor/smartlife/README.md.
+vendor/smartlife/*.so
+vendor/smartlife/*.der
+vendor/smartlife/*.zip
+vendor/smartlife/*.xapk
+vendor/smartlife/*.apk
+!vendor/smartlife/README.md
+
+# Operator-local state written by the tools (carries device keys)
+smartlife-devices.json
+tools/smartlife-devices.json
+
+# Scratch
+tmp/
+*.pyc
+__pycache__/
