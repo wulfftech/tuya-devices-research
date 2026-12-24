@@ -56,6 +56,18 @@ def _empty_registry():
     return {"schema_version": SCHEMA_VERSION, "devices": {}}
 
 
+class RegistryError(Exception):
+    """The registry file exists but cannot be trusted as-is: corrupt JSON,
+    the wrong schema, or an unexpected shape. `load()` raises this instead
+    of silently returning an empty registry for anything but a genuinely
+    MISSING file (R25): a caller that treats "corrupt" the same as "doesn't
+    exist yet" and then calls save() overwrites the operator's whole
+    device/key rotation history with a brand-new empty file -- exactly what
+    a truncated file, or a `--registry` path typo pointing at some other
+    JSON file, used to do with no warning at all.
+    """
+
+
 def _utcnow():
     # ISO-8601 UTC, second precision, trailing Z (e.g. 2026-10-26T12:34:56Z).
     return (
@@ -67,25 +79,39 @@ def _utcnow():
 
 
 def load(path=DEFAULT_PATH):
-    """Load the registry JSON, tolerating anything wrong with the file.
+    """Load the registry JSON.
 
-    Returns a fresh empty registry if the file is missing, empty, corrupt, or
-    carries the wrong schema -- NEVER raises on a bad/missing file. Reads as
-    UTF-8 and strips a BOM if one slipped in (utf-8-sig), so a file another tool
-    wrote with a BOM still loads.
+    A MISSING file is the only case that means "no registry yet": returns a
+    fresh empty registry. Anything else wrong with a file that DOES exist --
+    empty, corrupt JSON, the wrong schema, or an unexpected shape -- raises
+    RegistryError rather than silently returning empty (see RegistryError's
+    docstring for why that distinction matters). Reads as UTF-8 and strips a
+    BOM if one slipped in (utf-8-sig), so a file another tool wrote with a
+    BOM still loads.
     """
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+            raw = f.read()
+    except FileNotFoundError:
         return _empty_registry()
-    # Shape/schema guard: anything unexpected => start clean rather than trust it.
+    except OSError as e:
+        raise RegistryError("could not read %s: %s" % (path, e)) from e
+    if not raw.strip():
+        raise RegistryError(
+            "%s exists but is empty -- not treating this as \"no registry yet\" "
+            "(point --registry at a path that does not exist to start a fresh one)"
+            % path)
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise RegistryError("%s is not valid JSON: %s" % (path, e)) from e
     if not isinstance(data, dict):
-        return _empty_registry()
+        raise RegistryError("%s does not hold a JSON object" % path)
     if data.get("schema_version") != SCHEMA_VERSION:
-        return _empty_registry()
+        raise RegistryError("%s has schema_version %r, expected %d"
+                            % (path, data.get("schema_version"), SCHEMA_VERSION))
     if not isinstance(data.get("devices"), dict):
-        return _empty_registry()
+        raise RegistryError("%s has no usable 'devices' object" % path)
     return data
 
 
@@ -282,7 +308,11 @@ def format_report(report, show_secrets=False):
 
 
 def _cmd_show(path, show_secrets):
-    reg = load(path)
+    try:
+        reg = load(path)
+    except RegistryError as e:
+        print("ERROR: %s" % e, file=sys.stderr)
+        return 1
     devices = reg.get("devices", {})
     print("Registry {} -- {} device(s), schema {}".format(
         path, len(devices), reg.get("schema_version")))
@@ -389,17 +419,38 @@ def _self_test():
               and rep["unchanged"][0].get("name_changed")
                   == {"old": "Plug A", "new": "Plug A (renamed)"})
 
-        # 8. corrupt / empty / missing / wrong-schema -> empty registry, no raise
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("{not valid json at all ")
-        check("corrupt file -> empty registry", load(path) == _empty_registry())
-        open(path, "w").close()
-        check("empty file -> empty registry", load(path) == _empty_registry())
+        # 8. MISSING is the only case that means "no registry yet". A file that
+        #    EXISTS but is corrupt/empty/wrong-schema must raise, not silently
+        #    return empty -- a caller that then calls save() would overwrite
+        #    real history with a blank file (R25).
         check("missing file -> empty registry",
               load(os.path.join(tmpdir, "does-not-exist.json")) == _empty_registry())
+
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{not valid json at all ")
+        try:
+            load(path)
+            r8a = False
+        except RegistryError:
+            r8a = True
+        check("corrupt (existing) file -> raises, not empty", r8a)
+
+        open(path, "w").close()
+        try:
+            load(path)
+            r8b = False
+        except RegistryError:
+            r8b = True
+        check("empty (existing) file -> raises, not empty", r8b)
+
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"schema_version": 999, "devices": {}}, f)
-        check("wrong schema -> empty registry", load(path) == _empty_registry())
+        try:
+            load(path)
+            r8c = False
+        except RegistryError:
+            r8c = True
+        check("wrong schema -> raises, not empty", r8c)
 
         # 9. atomic save round-trips equal; no BOM; trailing newline
         built = update(_empty_registry(), [d1, d2], now=T0)
@@ -441,8 +492,7 @@ def main(argv=None):
     if args.self_test:
         return _self_test()
     if args.show is not None:
-        _cmd_show(args.show, args.show_secrets)
-        return 0
+        return _cmd_show(args.show, args.show_secrets)
     parser.print_help()
     return 0
 

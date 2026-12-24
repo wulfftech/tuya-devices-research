@@ -20,8 +20,11 @@ Design rules:
     run, then stops.  --execute-live is required before any cloud POST or any
     :6668 contact, and the failure cost is printed first.
   * CREDENTIALS NEVER COME FROM ARGV.  Account email/password come from
-    SMARTLIFE_EMAIL / SMARTLIFE_PASSWORD or a TTY prompt (getpass).  sid, ecode
-    and keys live in memory only.  Nothing secret is written to disk.
+    SMARTLIFE_EMAIL / SMARTLIFE_PASSWORD or a TTY prompt (getpass).  sid and
+    ecode live in memory only.  Device keys DO get written to disk by
+    --stage dump and --stage probe (localKey/secKey, in tmp/*.json -- gitignored,
+    written owner-only 0600 via write_json_secret()); nothing else writes a
+    secret to disk.
   * DEVICE KEYS ARE PRINTED IN CLEAR.  --show-secrets is accepted for
     compatibility but is a no-op: the device list and the registry report always
     show localKey/secKey/devId, so you can copy them straight into the reflash
@@ -697,6 +700,29 @@ def _homes(rec):
     return found
 
 
+def resolve_gid(a, gid_homes):
+    """The home/group id to use for a gid-gated stage.
+
+    `--gid` always wins. Otherwise, with more than one home on the account,
+    this used to pick the first home SILENTLY -- a multi-home account's other
+    homes (and their devices) were simply never read, with nothing printed to
+    say so (R26). Still picks the first home (iterating every home is a
+    bigger change than this fix), but now says which homes it is skipping.
+    """
+    if a.gid is not None:
+        return a.gid
+    if not gid_homes:
+        return None
+    gid = gid_homes[0].get('gid')
+    if len(gid_homes) > 1:
+        skipped = ', '.join('%s (gid %s)' % (hm.get('name'), hm.get('gid'))
+                            for hm in gid_homes[1:])
+        print(T.warn('  %d homes found; using %s (gid %s) -- pass --gid to pick a '
+                     'different one. NOT read: %s'
+                     % (len(gid_homes), gid_homes[0].get('name'), gid, skipped)))
+    return gid
+
+
 def stage_devicelist(a, ns, session, gid):
     """m.life.my.group.device.list 2.2 -- the account's device list for a home.
     The gid rides ONLY inside the AES-GCM-encrypted body (the standalone call sets
@@ -873,9 +899,15 @@ def stage_devicelist_batch(a, ns, session, gid):
     # The first live run sent `postData: {gid: N}` as a nested object with no
     # per-member sign, and the server answered with a valid envelope containing no
     # devices -- a malformed member, not an empty home.
-    member_body = json.dumps({'gid': int(gid)}, separators=(',', ':'))
-    member = _batch_member(h, ns, sid, 'm.life.my.group.device.list', '2.2',
-                           member_body, ecode)
+    # R31: these used to build unconditionally, so a dry run with no --gid
+    # (gid is None here) crashed on int(None) before ever reaching the
+    # `if not a.execute_live` branch below that is meant to handle exactly
+    # that case.
+    member = None
+    if gid is not None:
+        member_body = json.dumps({'gid': int(gid)}, separators=(',', ':'))
+        member = _batch_member(h, ns, sid, 'm.life.my.group.device.list', '2.2',
+                               member_body, ecode)
     body = (json.dumps({'apis': [member], 'gid': int(gid)},
                        separators=(',', ':'))
             if gid is not None else None)
@@ -1040,6 +1072,26 @@ def stage_upgrade_info(a, ns, session, dev_id):
     return rec
 
 
+def write_json_secret(path, data):
+    """Write JSON to `path` and set its permissions to owner-only (0600).
+
+    `--stage dump` and `--stage probe` write files that carry localKey/secKey
+    in clear (see dump_path()'s docstring and stage_dump()'s `_limits`
+    block) -- a plain `open(path, 'w')` leaves them at the platform's default
+    create mode, which on POSIX is group/world-readable under a typical
+    umask (R29: the module docstring's "nothing secret is written to disk"
+    claim is also wrong for exactly this reason -- these two stages do write
+    secrets to disk, deliberately, under tmp/ which is gitignored).
+    """
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.write('\n')
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def dump_path(a):
     """Where --stage dump writes. Defaults under tmp/, which is gitignored
     (.gitignore lines 29 and 78) because the file carries localKey/secKey."""
@@ -1115,13 +1167,19 @@ def _find_key(obj, key):
 
 
 def stage_probe(a, ns, session, all_devices, gid):
-    """Read-only probing of the endpoints that might carry what `device.get`
-    does not: the DP schema, and the per-device provisioning material.
+    """Probing of the endpoints that might carry what `device.get` does not:
+    the DP schema, and the per-device provisioning material.
 
-    Every endpoint here is a READ. The one that is not obviously a read --
-    `m.thing.device.keys.get.create` -- is deliberately NOT in this list; it
-    lives behind `--probe-keys` because its name suggests it may mint rather
-    than fetch, and a mint would rewrite the target's cloud record.
+    Only the endpoints in `safe_probes` below are plain reads. Four more --
+    `thing.m.device.active`, `thing.m.device.blu.active` (both versions) and
+    `thing.m.device.blu.preactive` -- carry `bindUser: true` in their body
+    (see `device_active_body`/`blu_active_body`): calling them is a real
+    bind/rotate attempt against the device's cloud record, not a read, no
+    matter that this docstring used to call the whole stage read-only (R12).
+    They run only with `--probe-bind`, and only against the one device named
+    by `--devId` -- never fired at every device in the account by default.
+    `m.thing.device.keys.get.create` is separately gated behind `--probe-keys`
+    for the same reason (its name suggests it may mint rather than fetch).
 
     What each is expected to yield:
       upgrade.status / local upgrade info -> version + upgrade state
@@ -1158,7 +1216,7 @@ def stage_probe(a, ns, session, all_devices, gid):
     # and whether the response bean's `schema` field is populated. auth.key.get
     # takes uuid+mac, both of which the account holds.
     gid_param = {'gid': str(gid)} if gid else None
-    probes = [
+    safe_probes = [
         ('thing.m.device.upgrade.status.update', '1.0',
          lambda d: {'devId': d['devId']}, 'upgrade state', None),
         # `types` and `versions` are REQUIRED, not optional. The app's only
@@ -1177,12 +1235,16 @@ def stage_probe(a, ns, session, all_devices, gid):
          'local upgrade info', None),
         ('thing.m.device.security.config.all', '1.0',
          lambda d: {'devId': d['devId']}, 'security config blob', None),
-        ('thing.m.device.active', '2.0',
-         lambda d: device_active_body(d), 'the real BT-only bind (schema?)',
-         gid_param),
         ('thing.m.device.auth.key.get', '2.0',
          lambda d: {'uuid': d.get('uuid'), 'mac': d.get('mac')},
          'AuthKeyBean (encryptedAuthKey, resetKey)', gid_param),
+    ]
+    # bindUser: true in every one of these bodies (device_active_body /
+    # blu_active_body) -- a real bind/rotate attempt, not a read (R12).
+    bind_probes = [
+        ('thing.m.device.active', '2.0',
+         lambda d: device_active_body(d), 'the real BT-only bind (schema?)',
+         gid_param),
         ('thing.m.device.blu.active', '1.0',
          lambda d: blu_active_body(d, True), 'BLEActiveBean (schema + secKey)',
          gid_param),
@@ -1193,6 +1255,13 @@ def stage_probe(a, ns, session, all_devices, gid):
          lambda d: blu_active_body(d, True), 'BWPreActiveBean (key11)',
          gid_param),
     ]
+    probes = list(safe_probes)
+    if a.probe_bind:
+        if not a.devId:
+            raise Fail('PROTOCOL', '--probe-bind requires --devId: these calls carry '
+                       'bindUser=true (a real bind/rotate against the cloud record), '
+                       'and must not fire against every device in the account at once')
+        probes.extend(bind_probes)
     if a.probe_keys:
         probes.insert(0, ('m.thing.device.create.keys', '1.0',
                           lambda d: {'devId': d['devId']},
@@ -1232,11 +1301,8 @@ def stage_probe(a, ns, session, all_devices, gid):
         parent = os.path.dirname(os.path.abspath(path))
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump({'when': time.strftime('%Y-%m-%dT%H:%M:%S'),
-                       'gid': gid, 'probes': out}, f, indent=2,
-                      sort_keys=True)
-            f.write('\n')
+        write_json_secret(path, {'when': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                                 'gid': gid, 'probes': out})
         print('\n  ' + T.good('wrote %s' % path))
     return out
 
@@ -1322,12 +1388,22 @@ def stage_dump(a, ns, session, devices, gid, homes=None):
     parent = os.path.dirname(os.path.abspath(path))
     if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(out, f, indent=2, sort_keys=True)
-        f.write('\n')
+    write_json_secret(path, out)
     print('\n  ' + T.good('wrote %s' % path))
     print('  %d device(s), %d cloud request(s) total'
           % (len(out['devices']), a.counter.sent))
+
+    # R27: a per-device read failure only ever printed a warning; the file
+    # held nothing but `*_error` entries for a device and the stage still
+    # reported success (exit 0). Fail the run so that is visible -- the file
+    # is still written first, since the partial/error detail in it is the
+    # useful part of a failed run.
+    failed = [uid for uid, entry in out['devices'].items()
+             if 'device_get_error' in entry or 'upgrade_info_error' in entry]
+    if failed:
+        raise Fail('NO-CLOUD-RECORD',
+                   '%d of %d device read(s) failed -- see the _error fields in %s'
+                   % (len(failed), len(out['devices']), path))
     return out
 
 
@@ -1366,6 +1442,10 @@ def stage_hmac(a, ns, keys):
 
 def stage_ota(a, ns, keys):
     print('\n== ota (delegated to owner_reflash / ota_flash) ==')
+    if a.no_lan and a.execute_live:
+        raise Fail('PROTOCOL', '--no-lan forbids all LAN contact, but a live ota stage '
+                   'needs it (ARP lookup and the :6668 flash itself) -- drop --no-lan '
+                   'to actually flash, or drop --execute-live to keep this a dry run')
     cost_block('ota')
     import ota_flash as OF
     import owner_reflash as SH
@@ -1432,8 +1512,8 @@ def stage_ota(a, ns, keys):
         raise Fail('CREDENTIALS', 'localKey unset (SMARTLIFE_LOCALKEY or read stage)')
     if not sec:
         raise Fail('CREDENTIALS', 'secKey unset (SMARTLIFE_SECKEY or read stage)')
-    if a.wait < 60:
-        raise Fail('PROTOCOL', '--wait below 60 s cannot finish a transfer')
+    if a.ota_wait < 60:
+        raise Fail('PROTOCOL', '--ota-wait below 60 s cannot finish a transfer')
 
     import tempfile
     tmp = tempfile.NamedTemporaryFile(prefix='smartlife-', suffix='.bin',
@@ -1442,10 +1522,13 @@ def stage_ota(a, ns, keys):
     tmp.close()
     try:
         run_ns = argparse.Namespace(
-            host=host, port=SH.DEFAULT_PORT, localkey=lk, image=tmp.name,
+            host=host, port=SH.DEFAULT_PORT, localkey=lk, localkey_file=None,
+            image=tmp.name,
             version=a.version, channel='0', patch_magic=False, mode=a.mode,
             start_seq=1, serve=None, dry_run=False, timeout=a.timeout,
-            wait=a.wait, max_chunks=None, filehmac=None, auto_hmac=sec)
+            wait=a.ota_wait, max_chunks=None, confirm_max_chunks_risk=False,
+            yes=True,  # a.yes was already required above to reach this point
+            filehmac=None, auto_hmac=sec)
         return SH.cmd_run(run_ns)
     finally:
         try:
@@ -1871,10 +1954,14 @@ def main():
     ap.add_argument('--host', default=None, help='target IP for ota')
     ap.add_argument('--container', default=None,
                     help='served image for hmac/ota (default ota image)')
-    ap.add_argument('--execute-live', action='store_true',
-                    help='permit cloud POSTs and :6668 contact (default: dry run)')
-    ap.add_argument('--dry-run', action='store_true',
-                    help='explicit no-op alias for the default')
+    live_group = ap.add_mutually_exclusive_group()
+    live_group.add_argument('--execute-live', action='store_true',
+                            help='permit cloud POSTs and :6668 contact (default: dry run)')
+    live_group.add_argument('--dry-run', action='store_true',
+                            help='explicit, enforced no-op (the default even without this '
+                                 'flag). Mutually exclusive with --execute-live: it used to '
+                                 'be read nowhere, so --execute-live --yes --dry-run together '
+                                 'still wrote flash')
     ap.add_argument('--yes', action='store_true',
                     help='required for a live ota (flash write)')
     ap.add_argument('--no-lan', action='store_true',
@@ -1894,6 +1981,12 @@ def main():
                          'key pair rather than fetch one, and a mint rewrites the '
                          'target\'s cloud record. '
                          'Only use it on a unit you are willing to re-activate.')
+    ap.add_argument('--probe-bind', action='store_true',
+                    help='ALSO call thing.m.device.active / blu.active / blu.preactive '
+                         'during --stage probe. OFF by default: these carry '
+                         'bindUser=true, a real bind/rotate against the cloud record, '
+                         'not a read -- despite the stage being documented as read-only. '
+                         'Requires --devId (never fires against every device at once).')
     ap.add_argument('--ota-type', type=int, default=0,
                     help='firmware channel for the local-upgrade probe (default 0 = '
                          'Main Module). thing.m.local.device.upgrade.info REQUIRES '
@@ -1912,7 +2005,13 @@ def main():
     ap.add_argument('--self-test', action='store_true')
     ap.add_argument('--ip', default=None, help='this host IP on the unit subnet')
     ap.add_argument('--broadcast', default='255.255.255.255')
-    ap.add_argument('--wait', type=float, default=8.0)
+    ap.add_argument('--wait', type=float, default=8.0,
+                    help='discovery reply wait, in seconds (default 8)')
+    ap.add_argument('--ota-wait', type=float, default=300.0,
+                    help='whole-transfer time budget for the ota stage, in seconds '
+                         '(default 300; separate from --wait, which is for discovery '
+                         'only -- sharing one value used to mean the ota stage inherited '
+                         "--wait's 8s default and always refused its own 60s floor)")
     ap.add_argument('--timeout', type=float, default=8.0)
     ap.add_argument('--version', default='1.0.0')
     ap.add_argument('--mode', choices=['gcm', 'cbc'], default='gcm')
@@ -2013,9 +2112,7 @@ def main():
                     dsession = {'sid': '<sid from login>', 'ecode': None,
                                 'uid': None, 'harness': boot_harness(ns),
                                 'source': 'synthetic'}
-            dl_gid = a.gid
-            if dl_gid is None and gid_homes:
-                dl_gid = gid_homes[0].get('gid')
+            dl_gid = resolve_gid(a, gid_homes)
             dl_devices = stage_devicelist(a, ns, dsession, dl_gid)
 
         if 'devicelist-batch' in seq:
@@ -2033,9 +2130,7 @@ def main():
                     bsession = {'sid': '<sid from login>', 'ecode': None,
                                 'uid': None, 'harness': boot_harness(ns),
                                 'source': 'synthetic'}
-            b_gid = a.gid
-            if b_gid is None and gid_homes:
-                b_gid = gid_homes[0].get('gid')
+            b_gid = resolve_gid(a, gid_homes)
             stage_devicelist_batch(a, ns, bsession, b_gid)
 
         if 'upgrade-info' in seq:
@@ -2093,7 +2188,15 @@ def main():
             hmac_hex = stage_hmac(a, ns, keys)
 
         if 'ota' in seq:
-            stage_ota(a, ns, keys)
+            ota_rc = stage_ota(a, ns, keys)
+            if ota_rc:
+                # R7: this return value used to be dropped entirely, so a
+                # failed or truncated transfer still printed "done" below
+                # and exited 0.
+                print(T.bad('\nOTA did not complete cleanly (rc=%s). Do NOT power-cycle '
+                            'the unit -- check it with tools/wedge_healthcheck.py before '
+                            'anything else.' % ota_rc), file=sys.stderr)
+                return ota_rc
 
         if a.execute_live:
             print('\ndone -- %d Smart Life request(s) sent.' % a.counter.sent)

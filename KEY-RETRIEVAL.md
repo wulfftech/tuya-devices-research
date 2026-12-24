@@ -73,11 +73,17 @@ any cloud POST or any `:6668` contact. The flash write needs `--yes` on top of
 that, because a truncated transfer bricks the unit and the only recovery is
 UART.
 
-It reads only. The key read is `thing.m.device.get`; the tool never calls
-`keys.get.create`, so it cannot rotate your device's keys. Credentials come from
-`SMARTLIFE_EMAIL` and `SMARTLIFE_PASSWORD` in the environment, or a terminal
-prompt. They are never passed on the command line and are held in memory for the
-one run. Each run logs in once, because the session's `ecode` rotates per login.
+The stages this page uses (`read`, `devicelist`, `gid`, `dump`) are plain reads:
+the key read is `thing.m.device.get`, and none of them calls `keys.get.create` or
+anything that binds or rotates your device. `--stage probe` is different: by
+default it only probes other read endpoints, but passing `--probe-keys` or
+`--probe-bind` adds calls that may mint a key pair or re-bind the device, so
+both are off unless you ask for them, and `--probe-bind` also requires `--devId`
+so it is never fired at every device in the account at once. Credentials come
+from `SMARTLIFE_EMAIL` and `SMARTLIFE_PASSWORD` in the environment, or a
+terminal prompt. They are never passed on the command line and are held in
+memory for the one run. Each run logs in once, because the session's `ecode`
+rotates per login.
 
 ### Read the keys
 
