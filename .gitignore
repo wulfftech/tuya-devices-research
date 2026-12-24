@@ -12,3 +12,9 @@ tools/smartlife-devices.json
 tmp/
 *.pyc
 __pycache__/
+
+# bk_resume_read.py resume-state (never a real dump; carries no secrets but
+# also no reason to track it)
+*.part
+*.next
+*.next.id

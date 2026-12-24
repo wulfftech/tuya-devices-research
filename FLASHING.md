@@ -116,12 +116,17 @@ Do this before flashing anything. It's the only backup this unit will ever
 have, and it costs nothing extra since it needs the same wiring.
 
 ```bash
-python tools/bk_resume_read.py <port> dump/stock-full-2MiB.bin
+python tools/bk_resume_read.py <port> tmp/<your-unit>-stock-2MiB.bin
 ```
 
 Use a resumable, block-checked reader rather than a single long read if one's
 available. A dropout mid-dump on a device with a shaky UART link costs one
 block instead of the whole attempt.
+
+Point `--out` somewhere gitignored (`tmp/` already is), named for the unit
+you're dumping, not at a path this repo tracks: the tool refuses to start if
+that path already exists and there's no `.part`/`.next` to resume from, so a
+second unit's dump can't silently replace the first one's.
 
 ### 2. Flash OpenBeken
 
