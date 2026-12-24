@@ -84,10 +84,7 @@ DEFAULT_IMAGE = os.path.join(ROOT, "served-images", "RCZL-r34d-openbeken.bin")
 # OpenBK7238_8C428848; OpenBeken copies it into its config on first boot.
 RELEASE_DEFAULT_MAC = bytes.fromhex("c8478c428848")
 
-MAGIC_WORD0 = 0x004D4D4D
 BIN_TYPE_RCZL = 0x4C5A4352
-BUF_SIZE = 0x10000
-BIN_START_ADDR = 0x40
 
 
 def die(msg):
@@ -270,42 +267,33 @@ def patch_identity(blob, mac, enabled=True):
 
 
 def preflight(blob):
-    """Structural checks before anything is sent. Returns the decompressed app."""
-    if len(blob) < 64 + 20:
-        die("container is too short (%d bytes)" % len(blob))
-    if struct.unpack_from("<I", blob, 0x00)[0] != MAGIC_WORD0:
-        die("word0 is 0x%08x, expected 0x%08x" %
-            (struct.unpack_from("<I", blob, 0x00)[0], MAGIC_WORD0))
-    if struct.unpack_from("<I", blob, 0x04)[0] != BIN_TYPE_RCZL:
-        die("bin_type is 0x%08x, expected RCZL" %
-            struct.unpack_from("<I", blob, 0x04)[0])
-    if struct.unpack_from("<I", blob, 0x1C)[0] != BIN_START_ADDR:
-        die("bin_start_addr is 0x%x, expected 0x%x" %
-            (struct.unpack_from("<I", blob, 0x1C)[0], BIN_START_ADDR))
-    if struct.unpack_from("<I", blob, 0x2C)[0] != BUF_SIZE:
-        die("buf_size is 0x%x, expected 0x%x" %
-            (struct.unpack_from("<I", blob, 0x2C)[0], BUF_SIZE))
-
-    problems = sh.warn_xz_params(blob)
-    if problems:
-        die("xz payload is not the device-proven encoding: %s"
-            % "; ".join(problems))
-
-    try:
-        app = lzma.decompress(blob[64:])
-    except lzma.LZMAError as e:
-        die("payload does not decompress: %s" % e)
-
-    dst_len = struct.unpack_from("<I", blob, 0x10)[0]
-    src_crc = struct.unpack_from("<I", blob, 0x08)[0]
-    dst_crc = struct.unpack_from("<I", blob, 0x0C)[0]
-    if dst_len != len(app):
-        die("dst_len %d != decompressed app %d" % (dst_len, len(app)))
-    crc = zlib.crc32(app) & 0xFFFFFFFF
-    if src_crc != crc or dst_crc != crc:
-        die("src/dst crc32 0x%08x/0x%08x != app crc32 0x%08x"
-            % (src_crc, dst_crc, crc))
+    """Structural + CRC + xz checks, shared with `owner_reflash run`'s own
+    live path via `owner_reflash.validate_container` (R5), plus the two
+    checks specific to this tool's job: this container must actually be
+    RCZL/OpenBeken, and its payload must be a LOGICAL app at the right base
+    -- `build_m3_openbeken_image.assert_app_anchors()` is what rejects
+    served-images/RCZL.bin (the stock app one page low, see LAN-OTA-PROTOCOL.md)
+    instead of accepting anything that merely has the right header fields
+    (R4: this preflight used to check only the magic and the xz container,
+    never the app form or load base, so that wrong-form image passed here
+    and was only caught -- by luck -- by ota_flash's own word0 check, which a
+    hand-built container could still satisfy). Returns the decompressed app.
+    """
+    app = sh.validate_container(blob)
+    bin_type = struct.unpack_from("<I", blob, 0x04)[0]
+    if bin_type != BIN_TYPE_RCZL:
+        die("bin_type is 0x%08x, expected RCZL (OpenBeken)" % bin_type)
+    import build_m3_openbeken_image as bm
+    bm.assert_app_anchors(app)
     return app
+
+
+# Returned when the post-flash outcome is genuinely not yet known -- not a
+# verified success (0) and not a confirmed failure (WEDGED/whatever else
+# wedge_healthcheck defines). R8: BRICKED and UNKNOWN used to exit 0 just
+# like HEALTHY, so a run whose unit never came back still read as a clean
+# "Transfer complete" to anything checking the exit code.
+EXIT_PENDING = 1
 
 
 def verify_outcome(res, target):
@@ -316,23 +304,34 @@ def verify_outcome(res, target):
     with no stored Wi-Fi reboots the unit onto its OWN config AP
     (OpenBK7238_<mac>) and leaves that LAN address entirely. So from here:
 
-      HEALTHY  -- unit kept this address (had stored Wi-Fi / same net). Success.
+      HEALTHY and res["openbeken"] set -- the unit is actually running the
+                  image we just sent. The only real success (R9: HEALTHY can
+                  also fire from the OLD stock surfaces answering, e.g. the
+                  apply never actually happened and the unit rebooted back
+                  into stock -- that must not read as a verified flash just
+                  because wedge_healthcheck's own HEALTHY predicate matched).
       WEDGED   -- the one signature that blames the flash: the unit is still up
                   ON THIS IP (:6668 reset, :80 not OpenBeken) but started no
                   services. Real post-apply failure, UART. Non-zero.
-      anything else (UNKNOWN / BRICKED) -- the unit is simply not answering on
-                  this IP. For a fresh flash that is the EXPECTED outcome, not a
-                  fault: it has moved to its config AP. A wedge, by contrast,
-                  stays on this IP and resets :6668. Report success pending a
-                  look from where the unit now is -- do NOT cry UART on it.
+      anything else (stock HEALTHY / UNKNOWN / BRICKED) -- outcome not
+                  confirmed from here. For a fresh flash, not answering on
+                  this IP is the EXPECTED shape (it moved to its config AP),
+                  but that is still not the same as having CONFIRMED it is
+                  running OpenBeken -- report it as pending, not as success.
     """
     import wedge_healthcheck as whc
     print("VERDICT   %s" % res["verdict"])
     if res.get("note"):
         print("          %s" % res["note"])
     if res["verdict"] == "HEALTHY":
-        print("Flash verified: the LAN plane is up. Configure pins and metering next.")
-        return 0
+        if res.get("openbeken"):
+            print("Flash verified: the LAN plane is up. Configure pins and metering next.")
+            return 0
+        print("")
+        print("%s answered on the OLD stock surfaces, not OpenBeken's /api/info." % target)
+        print("The apply did not happen -- the unit rebooted back into stock firmware.")
+        print("Do not report this run as a success.")
+        return EXIT_PENDING
     if res["verdict"] == "WEDGED":
         print("")
         print("The transfer completed but the unit WEDGED on %s." % target)
@@ -343,7 +342,29 @@ def verify_outcome(res, target):
     print("Transfer complete. %s stopped answering -- expected for a fresh flash: the unit" % target)
     print("rebooted onto its own OpenBK7238_* config AP (not a wedge; a wedge holds this IP, :6668 reset).")
     print("Confirm on the AP (http://192.168.4.1/api/info), or wedge_healthcheck.py --host <new ip>.")
-    return 0
+    print("Not reporting this as a verified success until that confirmation happens.")
+    return EXIT_PENDING
+
+
+def check_discovered_product_key(found_pk, expected, allow_other):
+    """R21: nothing used to check that a discovered unit is actually the
+    PC191HA/BK7238 this tool's image is built for -- another Tuya device
+    answering discovery with its own valid identity (and a key the operator
+    legitimately holds for IT) would be sent this image regardless.
+
+    Returns None when there is nothing to object to (no `expected` given, or
+    `allow_other` set); raises ValueError naming the mismatch otherwise. Pure
+    -- no discovery traffic -- so the override logic is unit-testable on its
+    own.
+    """
+    if not expected or allow_other:
+        return None
+    if found_pk != expected:
+        raise ValueError(
+            "discovered productKey %s does not match --product-key %s -- this may "
+            "not be a PC191HA Series 4 at all; pass --allow-other-product-key to "
+            "flash it anyway" % (found_pk, expected))
+    return None
 
 
 def main():
@@ -366,8 +387,24 @@ def main():
                     help="stock MAC to write into the image ('auto' = ARP lookup)")
     ap.add_argument("--no-mac-patch", action="store_true",
                     help="leave the image's default MAC in place (unsafe: units collide)")
-    ap.add_argument("--localkey", default=None, help="local_key (skip the OpenAPI lookup)")
+    ap.add_argument("--localkey", default=None,
+                    help="local_key (skip the OpenAPI lookup); or set OBK_LOCALKEY / "
+                         "pass --localkey-file so it never has to sit in shell history")
+    ap.add_argument("--localkey-file", default=None,
+                    help="read local_key from a file instead of --localkey/OBK_LOCALKEY")
     ap.add_argument("--device-id", default=None, help="device id for the OpenAPI lookup")
+    ap.add_argument("--product-key", default=None,
+                    help="require the unit's discovery productKey to equal this "
+                         "(recommended once you know your own unit's value). Checked "
+                         "only when the unit is found by --device-id/--uuid discovery "
+                         "-- --host alone gives no identity to check")
+    ap.add_argument("--allow-other-product-key", action="store_true",
+                    help="flash a unit whose discovered productKey does not match "
+                         "--product-key (or skip the check when none was given)")
+    ap.add_argument("--confirm-max-chunks-risk", action="store_true",
+                    help="required together with --max-chunks on a live run: stopping "
+                         "early deliberately truncates the transfer -- the same failure "
+                         "owner_reflash.py's docstring records as bricking a unit")
     ap.add_argument("--region", default=None,
                     help="Tuya region (eu/us/cn/in); default tries all")
     ap.add_argument("--sec-key", default=None,
@@ -421,6 +458,11 @@ def main():
         print("  found %s: gwId=%s uuid=%s productKey=%s"
               % (ip, ident.get("gwId"), ident.get("uuid"),
                  ident.get("productKey")))
+        try:
+            check_discovered_product_key(ident.get("productKey"), a.product_key,
+                                         a.allow_other_product_key)
+        except ValueError as e:
+            die(str(e))
         a.host = ip
 
     if not os.path.isfile(a.image):
@@ -507,8 +549,13 @@ def main():
         return 1
 
     if not a.localkey:
+        a.localkey = os.environ.get("OBK_LOCALKEY")
+    if not a.localkey and a.localkey_file:
+        a.localkey = open(a.localkey_file, encoding="utf-8").read().strip()
+    if not a.localkey:
         if not a.device_id:
-            die("pass --localkey, or --device-id to fetch local_key from the OpenAPI")
+            die("pass --localkey, --localkey-file, set OBK_LOCALKEY, or pass "
+                "--device-id to fetch local_key from the OpenAPI")
         try:
             a.localkey = sh.fetch_localkey(a.device_id, a.region)
         except RuntimeError as e:
@@ -521,10 +568,13 @@ def main():
     rc = 1
     try:
         ns = argparse.Namespace(
-            host=a.host, port=a.port, localkey=a.localkey, image=tmp.name,
+            host=a.host, port=a.port, localkey=a.localkey, localkey_file=None,
+            image=tmp.name,
             version=a.version, channel=a.channel, patch_magic=False,
             mode=a.mode, start_seq=1, serve=None, dry_run=False,
             timeout=a.timeout, wait=a.wait, max_chunks=a.max_chunks,
+            confirm_max_chunks_risk=a.confirm_max_chunks_risk,
+            yes=True,  # a.yes was already required above to reach this point
             filehmac=fh, auto_hmac=None if a.filehmac else sec)
         rc = sh.cmd_run(ns)
     finally:

@@ -69,6 +69,18 @@ than a logged rejection — the device never reaches a point where it logs
 anything, so nothing comes back on the socket at all. It looks exactly like
 the device being unreachable.
 
+A second trap, for an implementation rather than the wire format itself: the
+wire is a byte stream, not a datagram, so there is no guarantee that one
+`recv()` call returns exactly one frame. Two frames can arrive in the same
+TCP segment (the OTA-start reply and the device's first chunk request have
+both been observed arriving together), and a frame can arrive split across
+two `recv()` calls. Treating each `recv()` as "the next frame" loses data
+both ways — two frames read together parse as one malformed blob and both
+are dropped, and a split frame reads as truncated and undecodable. Buffer the
+bytes and use the frame's own `L` field (offset `0x0e` above) to find where
+one frame ends and the next begins; `tools/owner_reflash.py`'s `FrameReceiver`
+does this.
+
 ## OTA commands (0x1A / 0x1B / 0x1C)
 
 | Cmd | Direction | Meaning |
@@ -191,6 +203,15 @@ reply (even from a different vantage point later) does not.
 **Bricked**: no ARP entry, no ICMP reply — the unit isn't on the network at
 all. Usually a truncated transfer; the bootloader's partial apply leaves the
 app partition unusable. UART only.
+
+Because a truncated transfer is exactly this failure, the tools in `tools/`
+never cut a live transfer short on their own: the whole-transfer wait budget
+is an *idle* timeout, reset on every chunk request answered, not a fixed
+deadline for the whole transfer (a slow link that is still making progress
+must not be treated the same as a dead one), and the one deliberate
+early-stop option (`--max-chunks`, for probing that the gate opens without
+running a full transfer) refuses to run on a live device unless a flag that
+names the brick risk is also given.
 
 **Wedged**: the host answers ping, ARP resolves, the unit even keeps its
 stock cloud MQTT keepalives running — but no management surface is bound:

@@ -247,9 +247,28 @@ def normalise_key(s):
     return lpv35.normalise_key(s)
 
 
+def die(msg):
+    sys.stdout.flush()
+    print("ERROR: %s" % msg, file=sys.stderr)
+    raise SystemExit(1)
+
+
+# Set once a live run starts talking to the device (right before the
+# handshake). Before that point a write failure on stderr is just a broken
+# pipe with nothing at stake; after it, the transfer is live and a dead
+# stderr must never kill the process mid-chunk -- that is exactly the
+# truncation the module docstring's "DO NOT TRUNCATE" warning is about,
+# just caused by log() instead of a consumer like `| head`.
+_TRANSFER_LIVE = [False]
+
+
 def log(msg):
-    sys.stderr.write("[skip-hmac] %s\n" % msg)
-    sys.stderr.flush()
+    try:
+        sys.stderr.write("[skip-hmac] %s\n" % msg)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        if not _TRANSFER_LIVE[0]:
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +384,7 @@ def cmd_localkey(a):
 # Step 2 -- the LAN handshake
 # ---------------------------------------------------------------------------
 
-def lan_handshake(sock, localkey, mode="gcm", start_seq=1):
+def lan_handshake(sock, localkey, mode="gcm", start_seq=1, receiver=None):
     """Commands 3/4/5 on the pinned 6699 envelope.
 
     Returns the 16-byte session key on success, or None. There is one correct
@@ -373,11 +392,18 @@ def lan_handshake(sock, localkey, mode="gcm", start_seq=1):
 
     The key for commands 3/4/5 is the localKey. Once the handshake completes,
     later frames use the derived session key.
+
+    `receiver` lets the caller share one `FrameReceiver` with the OTA phase
+    that follows, so any bytes that arrive early (bundled with a later reply)
+    are not lost. A fresh one over `sock` is created if none is given.
     """
     key = normalise_key(localkey)
     if len(key) != 16:
         log("localKey must be 16 bytes (or 32 hex chars); got %d" % len(key))
         return None
+    if receiver is None:
+        receiver = FrameReceiver(sock)
+    timeout = sock.gettimeout() or 8.0
 
     rand_a = os.urandom(16)
     seq = start_seq
@@ -390,14 +416,14 @@ def lan_handshake(sock, localkey, mode="gcm", start_seq=1):
     send(FRAME_HS_RAND, rand_a, key)
     log("sent cmd 3 (randA=%s) seq=%d" % (hx(rand_a, 16), seq))
     try:
-        r = sock.recv(4096)
-    except socket.timeout:
+        r = receiver.recv_frame(timeout)
+    except OSError:
+        log("connection CLOSED after cmd 3 -- the frame was recognised and rejected")
+        return None
+    if r is None:
         log("no reply to cmd 3 within the timeout")
         log("  -> if this was --mode gcm, retry with --mode cbc (the AEAD mode is")
         log("     the one remaining unknown; see LAN-OTA-PROTOCOL.md's envelope section)")
-        return None
-    if not r:
-        log("connection CLOSED after cmd 3 -- the frame was recognised and rejected")
         return None
 
     info = lpv35.peek(r, key=key, mode=mode)
@@ -427,7 +453,7 @@ def lan_handshake(sock, localkey, mode="gcm", start_seq=1):
     log("randB=%s (retcode=%d)" % (hx(rand_b, 16), rc))
 
     session_key = lpv35.derive_session_key(key, rand_b, rand_a)
-    log("session key = %s" % hx(session_key, 16))
+    log("session key derived (%d bytes; value not logged)" % len(session_key))
 
     # NO client-side cmd 4. cmd 4 is the DEVICE's reply and lands on the shared
     # stub 0x0E8BC0 ('unsupport frame type:4'), which returns with no reply and
@@ -443,16 +469,16 @@ def lan_handshake(sock, localkey, mode="gcm", start_seq=1):
     # expected outcome and means the handshake completed server-side; a CLOSE
     # would mean 'verify hmac randB ERROR' (0x0E8748 -> 0x0E732C).
     try:
-        r = sock.recv(4096)
-        if r:
-            i = lpv35.peek(r, key=key, mode=mode)
-            log("cmd 5 reply %d bytes (unexpected): %s" % (len(r), hx(r, 128)))
-            if i.get("decrypted") and i.get("retcode") is not None:
-                log("  retcode=%d body=%r" % (i["retcode"], i.get("body")))
-        else:
-            log("connection closed after cmd 5 -- cmd 5 was REJECTED")
-            return None
-    except socket.timeout:
+        r = receiver.recv_frame(timeout)
+    except OSError:
+        log("connection closed after cmd 5 -- cmd 5 was REJECTED")
+        return None
+    if r is not None:
+        i = lpv35.peek(r, key=key, mode=mode)
+        log("cmd 5 reply %d bytes (unexpected): %s" % (len(r), hx(r, 128)))
+        if i.get("decrypted") and i.get("retcode") is not None:
+            log("  retcode=%d body=%r" % (i["retcode"], i.get("body")))
+    else:
         log("no reply to cmd 5 -- EXPECTED (cmd 5 sends none); treating as accepted")
 
     return session_key
@@ -531,6 +557,8 @@ def build_ota_start(image_len, version="1.0.0", channel="0", filehmac="00" * 32)
 XZ_OFFSET = 0x40            # payload starts after the 64-byte diff2ya_header
 XZ_MAGIC = b"\xfd7zXZ\x00"
 XZ_CHECK_NAMES = {0: "none", 1: "CRC32", 4: "CRC64", 10: "SHA256"}
+XZ_STREAM_HEADER_LEN = 12   # magic(6) + stream flags(2) + CRC32(4)
+XZ_FILTER_LZMA2 = 0x21
 
 
 def _lzma2_dict_size(props_byte):
@@ -538,13 +566,36 @@ def _lzma2_dict_size(props_byte):
     return (2 | (props_byte & 1)) << (props_byte // 2 + 11)
 
 
-def warn_xz_params(data):
-    """Check the payload's xz stream flags against the known-good encoding.
+def _read_xz_vli(data, off):
+    """Read one xz variable-length integer at `off`. Returns (value, next_off).
 
-    Returns a list of problem strings (empty when the payload looks right).
-    Advisory, not fatal: this is an offline heuristic check against the
-    known-good encoding, not a guarantee, so it warns rather than refusing
-    to send.
+    Raises ValueError on a truncated or over-long (>63-bit) encoding -- xz
+    VLIs are capped at 9 bytes.
+    """
+    value = 0
+    for i in range(9):
+        if off + i >= len(data):
+            raise ValueError("truncated variable-length integer at offset 0x%x" % off)
+        b = data[off + i]
+        value |= (b & 0x7F) << (7 * i)
+        if not (b & 0x80):
+            return value, off + i + 1
+    raise ValueError("variable-length integer at offset 0x%x is too long" % off)
+
+
+def warn_xz_params(data):
+    """Check the payload's xz stream against the device-proven encoding.
+
+    Returns a list of problem strings (empty when the payload is exactly the
+    known-good shape: filter LZMA2, dict_size 4096, check CRC32). This parses
+    the real xz Block Header layout -- including the Compressed Size /
+    Uncompressed Size fields a multi-threaded encoder's `xz -T N` writes
+    before the filter list -- rather than assuming the filter list starts
+    right after the two block-header bytes. An earlier version skipped that
+    parsing, so those size fields were misread as if they were the filter
+    list; the real LZMA2 filter was never found, no problem was ever
+    reported, and the payload (including a 64 MiB dictionary, nowhere near
+    the device's 4 KiB ring buffer) was sent as if it were fine.
     """
     problems = []
     xz = data[XZ_OFFSET:]
@@ -552,7 +603,7 @@ def warn_xz_params(data):
         problems.append("payload at 0x%x is not an xz stream (got %s)"
                         % (XZ_OFFSET, hx(xz[:6], 6)))
         return problems
-    if len(xz) < 20:
+    if len(xz) < XZ_STREAM_HEADER_LEN + 8:
         problems.append("payload too short to carry an xz stream header")
         return problems
 
@@ -561,20 +612,52 @@ def warn_xz_params(data):
         problems.append("xz check type is %s (byte 7 = %#x); known-good is CRC32"
                         % (XZ_CHECK_NAMES.get(check, "unknown"), check))
 
-    # Block header: byte 12 = (size/4)-1, byte 13 = flags; filters follow at 14.
-    num_filters = (xz[13] & 0x03) + 1
-    off = 14
-    for _ in range(num_filters):
-        if off + 2 > len(xz):
-            problems.append("truncated xz block header")
-            return problems
-        fid, props_len = xz[off], xz[off + 1]
-        props = xz[off + 2:off + 2 + props_len]
-        if fid == 0x21 and props_len == 1:      # LZMA2
-            ds = _lzma2_dict_size(props[0])
-            if ds != 4096:
-                problems.append("LZMA2 dict_size is %d; known-good is 4096" % ds)
-        off += 2 + props_len
+    block_header_size_byte = xz[XZ_STREAM_HEADER_LEN]
+    if block_header_size_byte == 0:
+        problems.append("block header size byte is 0 (an index/end-of-stream "
+                        "record, not a data block)")
+        return problems
+    block_header_len = (block_header_size_byte + 1) * 4
+    block_flags = xz[XZ_STREAM_HEADER_LEN + 1]
+    num_filters = (block_flags & 0x03) + 1
+    off = XZ_STREAM_HEADER_LEN + 2
+
+    try:
+        if block_flags & 0x40:                  # Compressed Size present
+            _, off = _read_xz_vli(xz, off)
+        if block_flags & 0x80:                  # Uncompressed Size present
+            _, off = _read_xz_vli(xz, off)
+
+        found_lzma2 = False
+        for _ in range(num_filters):
+            filt_id, off = _read_xz_vli(xz, off)
+            props_len, off = _read_xz_vli(xz, off)
+            props = xz[off:off + props_len]
+            if len(props) != props_len:
+                raise ValueError("truncated filter properties")
+            off += props_len
+            if filt_id == XZ_FILTER_LZMA2:
+                found_lzma2 = True
+                if props_len != 1:
+                    problems.append("LZMA2 filter properties are %d byte(s), "
+                                    "expected 1" % props_len)
+                else:
+                    ds = _lzma2_dict_size(props[0])
+                    if ds != 4096:
+                        problems.append("LZMA2 dict_size is %d; known-good is 4096"
+                                        % ds)
+    except (IndexError, ValueError) as e:
+        problems.append("could not parse the xz block header's filter list: %s" % e)
+        return problems
+
+    block_header_end = XZ_STREAM_HEADER_LEN + block_header_len
+    if off > block_header_end:
+        problems.append("filter list runs past the declared block header size "
+                        "(parsed to 0x%x, header ends at 0x%x)" % (off, block_header_end))
+    elif not found_lzma2:
+        problems.append("no LZMA2 filter in the block header (%d filter(s) "
+                        "present, none of them LZMA2)" % num_filters)
+
     return problems
 
 
@@ -592,9 +675,6 @@ def check_image(path, patch_magic):
     if magic in MAGIC_TO_STEP:
         log("image magic at offset %d is %s -> mgr[0x14] = 0x%08x  (bypass armed)"
             % (MAGIC_OFFSET, MAGIC_NAMES[magic], MAGIC_TO_STEP[magic]))
-        for problem in warn_xz_params(data):
-            log("WARNING: %s -- the device's decoder will likely refuse this "
-                "payload" % problem)
         return data
 
     if not patch_magic:
@@ -608,6 +688,66 @@ def check_image(path, patch_magic):
     log("inserting 'ISBA' at offset %d (image bytes 0..3 preserved: %s)"
         % (MAGIC_OFFSET, hx(data[:MAGIC_OFFSET], MAGIC_OFFSET)))
     return data[:MAGIC_OFFSET] + b"ISBA" + data[MAGIC_OFFSET:]
+
+
+MAGIC_VER_GATE = 0x004D4D4D          # offset 0x00: fn 0x073FF0 path-head gate
+CONTAINER_BIN_START_ADDR = 0x40      # offset 0x1C: skip the 64-byte header
+CONTAINER_BUF_SIZE = 0x10000         # offset 0x2C: record/step size
+
+
+def validate_container(blob):
+    """Full structural + CRC + xz-parameter validation of a diff2ya container.
+
+    Shared by `owner_reflash run` and `ota_flash.py`'s own (OpenBeken-specific)
+    preflight, so a live run through EITHER entrypoint gets the same header,
+    CRC and xz checks rather than `owner_reflash run` sending a raw `--image`
+    with no structural check at all. Any mismatch is fatal (die()), including
+    an xz payload warn_xz_params() flags -- there is no "send anyway" path for
+    a container this check cannot confirm is the device-proven shape.
+
+    Returns the decompressed app bytes on success.
+    """
+    import lzma
+    import zlib
+
+    if len(blob) < CONTAINER_BIN_START_ADDR + 20:
+        die("container is too short (%d bytes)" % len(blob))
+
+    word0 = struct.unpack_from("<I", blob, 0x00)[0]
+    if word0 != MAGIC_VER_GATE:
+        die("word0 is 0x%08x, expected 0x%08x" % (word0, MAGIC_VER_GATE))
+
+    bin_type = struct.unpack_from("<I", blob, 0x04)[0]
+    if bin_type not in MAGIC_TO_STEP:
+        die("bin_type is 0x%08x, not one of the known magic words (%s)"
+            % (bin_type, ", ".join(MAGIC_NAMES.values())))
+
+    bin_start_addr = struct.unpack_from("<I", blob, 0x1C)[0]
+    if bin_start_addr != CONTAINER_BIN_START_ADDR:
+        die("bin_start_addr is 0x%x, expected 0x%x" % (bin_start_addr, CONTAINER_BIN_START_ADDR))
+
+    buf_size = struct.unpack_from("<I", blob, 0x2C)[0]
+    if buf_size != CONTAINER_BUF_SIZE:
+        die("buf_size is 0x%x, expected 0x%x" % (buf_size, CONTAINER_BUF_SIZE))
+
+    problems = warn_xz_params(blob)
+    if problems:
+        die("xz payload is not the device-proven encoding: %s" % "; ".join(problems))
+
+    try:
+        app = lzma.decompress(blob[CONTAINER_BIN_START_ADDR:])
+    except lzma.LZMAError as e:
+        die("payload does not decompress: %s" % e)
+
+    dst_len = struct.unpack_from("<I", blob, 0x10)[0]
+    src_crc = struct.unpack_from("<I", blob, 0x08)[0]
+    dst_crc = struct.unpack_from("<I", blob, 0x0C)[0]
+    if dst_len != len(app):
+        die("dst_len %d != decompressed app %d" % (dst_len, len(app)))
+    crc = zlib.crc32(app) & 0xFFFFFFFF
+    if src_crc != crc or dst_crc != crc:
+        die("src/dst crc32 0x%08x/0x%08x != app crc32 0x%08x" % (src_crc, dst_crc, crc))
+    return app
 
 
 # ---------------------------------------------------------------------------
@@ -632,6 +772,75 @@ MAX_CHUNK_REQUESTS_SLACK = 64  # generous safety margin above the minimum
                                 # non-advancing) offset still gets a hard stop
                                 # rather than running until --wait expires.
 
+class FrameReceiver:
+    """Buffers bytes off `sock` and hands back exactly one frame per call.
+
+    The wire is a byte stream, not a datagram: nothing guarantees a 1:1
+    mapping between one `sock.recv()` call and one frame. Treating each
+    `recv()` as "the next frame" (the earlier approach) loses data both ways
+    -- two frames arriving in the same TCP segment are read as one malformed
+    blob and both are dropped, and one frame split across two `recv()` calls
+    is read as a truncated, undecodable one. In practice this showed up as
+    the device's 0x1A reply and its first 0x1B chunk request arriving
+    together: both frames were lost, and the run stalled out to the deadline
+    waiting for a chunk request that had already arrived and already been
+    discarded.
+
+    `recv_frame()` reads the frame's own `L` field to find the end of the
+    frame it is currently assembling, keeping any extra bytes buffered for
+    the next call -- so N frames in one `recv()` are N calls' worth of
+    frames, not one unparseable blob.
+    """
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = bytearray()
+
+    def recv_frame(self, timeout):
+        """Return the next complete frame's bytes, or None on a timeout with
+        no frame ready. Raises OSError if the connection closes."""
+        deadline = time.time() + timeout
+        while True:
+            frame = self._take_frame()
+            if frame is not None:
+                return frame
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return None
+            try:
+                self.sock.settimeout(remaining)
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                return None
+            if not chunk:
+                if self.buf:
+                    raise OSError("connection closed with %d byte(s) of a frame "
+                                  "still pending" % len(self.buf))
+                raise OSError("connection closed")
+            self.buf.extend(chunk)
+
+    def _take_frame(self):
+        buf = self.buf
+        while len(buf) >= lpv35.LEN_OFF + 4 and buf[:4] != lpv35.PREFIX:
+            # Desynced -- drop a byte and keep looking rather than wait
+            # forever on a prefix that will never line up.
+            del buf[0:1]
+        if len(buf) < lpv35.LEN_OFF + 4:
+            return None
+        length_field = struct.unpack(">I", bytes(buf[lpv35.LEN_OFF:lpv35.LEN_OFF + 4]))[0]
+        total = length_field + lpv35.LEN_BIAS
+        if total < lpv35.MIN_FRAME or total > 8 * 1024 * 1024:
+            # An implausible length -- this is not really a frame boundary;
+            # resync instead of waiting for bytes that will never arrive.
+            del buf[0:1]
+            return self._take_frame()
+        if len(buf) < total:
+            return None
+        frame = bytes(buf[:total])
+        del buf[:total]
+        return frame
+
+
 # How long to keep the LAN session open after cmd 0x1C, draining and logging. The
 # device applies the staged image IN THIS SESSION (a real device's log shows
 # `write_total` run up to the full size, `Verify the new firmware`, then
@@ -640,7 +849,8 @@ MAX_CHUNK_REQUESTS_SLACK = 64  # generous safety margin above the minimum
 APPLY_DRAIN_SECONDS = 45
 
 
-def answer_ota_data(sock, session_key, image, mode, seq, timeout, max_chunks=None):
+def answer_ota_data(sock, session_key, image, mode, seq, idle_timeout, max_chunks=None,
+                    receiver=None):
     """After a successful 0x1A, answer the device's own cmd 0x1B chunk
     requests with the exact bytes it asks for, until it signals done (cmd
     0x1C), aborts (a non-request cmd 0x1B body), or `max_chunks` requests have
@@ -650,22 +860,39 @@ def answer_ota_data(sock, session_key, image, mode, seq, timeout, max_chunks=Non
     "aborted", "stalled", "timeout", "limit-reached", or "error" -- the
     caller decides what each means for its own exit code, this function only
     reports what the device actually did.
+
+    `idle_timeout` is reset on every chunk request answered, not a budget for
+    the whole transfer: a slow link that is still making progress must never
+    be cut off mid-transfer just because the image is large and the sum of
+    round trips exceeds one fixed deadline -- that IS a truncated transfer,
+    the exact failure this module's docstring says bricks the unit. A device
+    that goes silent entirely (no progress at all) still times out, bounded
+    by `idle_timeout`; a device stuck re-requesting the same offset is caught
+    by the `max_requests` stall check below, not by the deadline.
+
+    `receiver` lets the caller share one `FrameReceiver` across the 0x1A
+    reply wait and this loop, so bytes that arrive bundled with the 0x1A
+    reply (or split across `recv()` calls) are never lost. A fresh one is
+    created if none is given.
     """
+    if receiver is None:
+        receiver = FrameReceiver(sock)
     image_len = len(image)
     max_requests = (image_len // 256) + MAX_CHUNK_REQUESTS_SLACK  # 256 is a
                           # deliberately small lower bound on a plausible real
                           # data_block_len, so this cap is loose in the
                           # direction of "allow more requests", not tight
     requests_seen = 0
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    while True:
         try:
-            r = sock.recv(4096)
-        except socket.timeout:
-            continue
-        if not r:
-            log("  connection closed while waiting for a chunk request")
+            r = receiver.recv_frame(idle_timeout)
+        except OSError as e:
+            log("  connection error while waiting for a chunk request: %s" % e)
             return "error", seq
+        if r is None:
+            log("  timed out waiting for the next chunk request or a completion signal "
+                "(%ss with no activity)" % idle_timeout)
+            return "timeout", seq
         info = lpv35.peek(r, key=session_key, mode=mode)
         if not info.get("decrypted"):
             log("  could not decode a frame while waiting for a chunk request: %s"
@@ -687,15 +914,12 @@ def answer_ota_data(sock, session_key, image, mode, seq, timeout, max_chunks=Non
             drain_until = time.time() + APPLY_DRAIN_SECONDS
             while time.time() < drain_until:
                 try:
-                    r2 = sock.recv(4096)
-                except socket.timeout:
-                    continue
+                    r2 = receiver.recv_frame(max(0.1, drain_until - time.time()))
                 except OSError:
                     log("  connection closed by device during apply drain")
                     break
-                if not r2:
-                    log("  device closed the session (apply finished or device rebooted)")
-                    break
+                if r2 is None:
+                    continue
                 info2 = lpv35.peek(r2, key=session_key, mode=mode)
                 if info2.get("decrypted"):
                     log("  [post-0x1C] cmd=%s body=%r"
@@ -739,9 +963,6 @@ def answer_ota_data(sock, session_key, image, mode, seq, timeout, max_chunks=Non
             log("  %d of %d requested chunk(s) answered -- stopping here as requested "
                 "(--max-chunks), not continuing to a full transfer" % (requests_seen, max_chunks))
             return "limit-reached", seq
-
-    log("  timed out waiting for the next chunk request or a completion signal")
-    return "timeout", seq
 
 
 # ---------------------------------------------------------------------------
@@ -800,9 +1021,32 @@ def serve_image(path, bind):
 # ---------------------------------------------------------------------------
 
 def cmd_run(a):
+    # --- secrets: argv is the last resort, never the only way (R20) -------
+    if not a.localkey:
+        a.localkey = os.environ.get("OBK_LOCALKEY")
+    if not a.localkey and getattr(a, "localkey_file", None):
+        a.localkey = open(a.localkey_file, encoding="utf-8").read().strip()
+    if not a.localkey:
+        die("localKey required: pass --localkey, --localkey-file, or set OBK_LOCALKEY")
+
+    # --- live-run gates (R2, R5) -------------------------------------------
+    if not a.dry_run:
+        if not a.yes:
+            die("refusing to start without --yes (this writes flash)")
+        if a.wait < 60:
+            die("--wait below 60 s cannot finish a several-hundred-KB transfer; "
+                "a truncated transfer bricks the unit")
+        if a.max_chunks is not None and not a.confirm_max_chunks_risk:
+            die("--max-chunks on a live run deliberately truncates the transfer -- "
+                "this module's own docstring records that as the exact way a unit "
+                "got bricked. Pass --confirm-max-chunks-risk too if this is really "
+                "what you mean, or use --dry-run to validate the envelope with no "
+                "device risk")
+
     image = check_image(a.image, a.patch_magic)
     if image is None:
         return 1
+    validate_container(image)        # header/CRC/xz checks shared with ota_flash.py (R5)
 
     if a.auto_hmac is not None:
         fh = compute_file_hmac(image, a.auto_hmac)
@@ -810,14 +1054,14 @@ def cmd_run(a):
     elif a.filehmac:
         fh = a.filehmac
         log("fileHmac (explicit): %s" % fh)
-    else:
+    elif a.dry_run:
         fh = "00" * 32
-        log("fileHmac: placeholder -- the LAN completion check WILL compare it "
-            "(fn 0x072FE4, unconditional); a full transfer to cmd 0x1C will fail "
-            "with 'file hmac check fail' unless --filehmac supplies the real "
-            "value. Get it from the device: with this dummy in place, log level 4 "
-            "prints its own calculated_hamc at tuya_svc_upgrade.c:622 -- re-run "
-            "with --filehmac <that digest>")
+        log("fileHmac: placeholder (dry run only) -- a live run refuses this; the LAN "
+            "completion check (fn 0x072FE4, unconditional) always rejects it")
+    else:
+        die("--filehmac or --auto-hmac is required for a live run: the LAN completion "
+            "check compares fileHmac unconditionally, and the placeholder value is "
+            "always rejected after a full transfer")
 
     body = build_ota_start(len(image), a.version, a.channel, filehmac=fh)
     log("0x1A body: %s" % body.decode())
@@ -845,8 +1089,11 @@ def cmd_run(a):
     sock = socket.create_connection((a.host, a.port), timeout=a.timeout)
     sock.settimeout(a.timeout)
     log("connected to %s:%d" % (a.host, a.port))
+    _TRANSFER_LIVE[0] = True      # from here on, a dead stderr must not kill the run (R17)
+    receiver = FrameReceiver(sock)
 
-    session_key = lan_handshake(sock, a.localkey, mode=a.mode, start_seq=a.start_seq)
+    session_key = lan_handshake(sock, a.localkey, mode=a.mode, start_seq=a.start_seq,
+                                receiver=receiver)
     if session_key is None:
         log("handshake failed -- aborting")
         if a.mode == "gcm":
@@ -873,24 +1120,31 @@ def cmd_run(a):
         return 1
 
     try:
-        r = sock.recv(4096)
-    except socket.timeout:
-        log("  no reply to 0x1A within the timeout")
+        r = receiver.recv_frame(a.timeout)
+    except OSError as e:
+        log("  connection error waiting for the 0x1A reply: %s" % e)
         sock.close()
         return 1
-    if not r:
-        log("  connection closed after 0x1A")
+    if r is None:
+        log("  no reply to 0x1A within the timeout")
         sock.close()
         return 1
 
     info = lpv35.peek(r, key=session_key, mode=a.mode)
     log("  reply %d bytes: %s" % (len(r), hx(r, 256)))
-    if info.get("decrypted"):
-        log("  retcode=%s body=%r" % (info.get("retcode"), info.get("body")))
-        if info.get("retcode") not in (0, None):
-            log("  the device refused the OTA start (retcode %s)" % info.get("retcode"))
-    else:
+    if not info.get("decrypted"):
         log("  could not decode the reply: %s" % info.get("error"))
+        sock.close()
+        return 1
+    log("  retcode=%s body=%r" % (info.get("retcode"), info.get("body")))
+    if info.get("retcode") not in (0, None):
+        # R32: a refused 0x1A used to just log a warning and fall through to
+        # answer_ota_data(), which then waited out the whole --wait budget for
+        # chunk requests that a device that just refused the start will never
+        # send. Stop here instead.
+        log("  the device refused the OTA start (retcode %s) -- aborting" % info.get("retcode"))
+        sock.close()
+        return 1
     log("  -> if this reached the device, it will now start requesting chunks")
 
     # The device requests its own chunks over this same session (cmd 0x1B,
@@ -900,7 +1154,7 @@ def cmd_run(a):
     # actually delivering the bytes once that gate is open.
     log("answering chunk requests...")
     status, seq = answer_ota_data(sock, session_key, image, a.mode, seq, a.wait,
-                                   max_chunks=a.max_chunks)
+                                   max_chunks=a.max_chunks, receiver=receiver)
     log("chunk-transfer status: %s" % status)
     if status == "done":
         log("*** transfer complete and the session was held open for the apply. If the device "
@@ -936,7 +1190,11 @@ def main():
     r = sub.add_parser("run", help="drive the LAN 0x1A OTA with a magic-carrying image")
     r.add_argument("--host", required=True)
     r.add_argument("--port", type=int, default=DEFAULT_PORT)
-    r.add_argument("--localkey", required=True)
+    r.add_argument("--localkey", default=None,
+                   help="local_key; or set OBK_LOCALKEY / pass --localkey-file so it "
+                        "never has to sit in shell history")
+    r.add_argument("--localkey-file", default=None,
+                   help="read local_key from a file instead of --localkey/OBK_LOCALKEY")
     r.add_argument("--image", required=True)
     r.add_argument("--version", default="1.0.0")
     r.add_argument("--channel", default="0")
@@ -962,7 +1220,16 @@ def main():
                    help="stop after answering this many cmd 0x1B chunk requests, instead "
                         "of running the transfer to completion -- e.g. --max-chunks 1 to "
                         "confirm the gate opens and one chunk is accepted without flashing "
-                        "the whole image")
+                        "the whole image. On a live run this ALSO needs "
+                        "--confirm-max-chunks-risk: stopping early deliberately truncates "
+                        "the transfer, the exact failure this module's docstring says "
+                        "bricks the unit")
+    r.add_argument("--confirm-max-chunks-risk", action="store_true",
+                   help="required together with --max-chunks on a live (non-dry-run) run. "
+                        "Use --dry-run instead to validate the envelope with no device risk")
+    r.add_argument("--yes", action="store_true",
+                   help="required for a live run; confirms the failure cost (a truncated "
+                        "transfer bricks the unit, and the only recovery is UART)")
     r.add_argument("--filehmac", default=None, metavar="HEX64",
                    help="explicit fileHmac value for the 0x1A body (64 hex chars); the LAN "
                         "completion check compares it unconditionally, so a full transfer "
