@@ -345,7 +345,8 @@ def main():
     if b64 is not None:
         expect.add('postData')
     got = set(k.split('=')[0] for k in signed)
-    if got != expect:
+    sign_map_ok = got == expect
+    if not sign_map_ok:
         print('SIGN MAP MISMATCH extra=%s missing=%s'
               % (sorted(got - expect), sorted(expect - got)))
     else:
@@ -364,7 +365,9 @@ def main():
         qs = '&'.join('%s=%s' % (k, quote(form[k], safe=''))
                       for k in sorted(form.keys()))
         print('\nform-body (urlencoded):\n' + qs)
-    return 0
+    # R36: a SIGN MAP MISMATCH (e.g. an empty getChKey producing a bad form)
+    # used to still return 0.
+    return 0 if sign_map_ok else 1
 
 
 if __name__ == '__main__':

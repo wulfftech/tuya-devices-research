@@ -2,14 +2,22 @@
 #
 # Route B -- the phone-free key read and LAN OTA reflash. This is all
 # tools/smartlife_reflash.py and its chain need.
-cryptography>=50.0
-unicorn>=2.1
+cryptography==50.0.2
+unicorn==2.1.4
 
 # Route A -- dumping stock firmware over serial and decoding the key store from
 # the dump. Only tools/bk_resume_read.py and tools/kv_decode.py use these; skip
 # them if you are not opening the case.
-pyserial>=3.5
-bk7231tools>=2.1
+pyserial==3.5
+bk7231tools==2.1.2
 
-# Version floors are the builds these tools were tested against, not audited
-# minimums. Older releases may work and have not been tried.
+# tools/appsign_disasm.py and tools/appsign_emu.py's ARM64 disassembly (R37:
+# imported by both but missing here -- a clean install failed with
+# ModuleNotFoundError, not at import time of either module itself, but the
+# first time either actually tried to disassemble something).
+capstone==5.0.9
+
+# R38: pinned to the exact versions this repo's tools and tests are run
+# against, not floors -- a new major release of any of these (unicorn and
+# cryptography especially) has no reason to keep the signer working, and a
+# floor gives no signal when one breaks it.

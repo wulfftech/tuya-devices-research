@@ -44,6 +44,7 @@ usage:
 import argparse
 import hashlib
 import hmac
+import os
 import sys
 from pathlib import Path
 
@@ -63,34 +64,52 @@ def compute_file_hmac(sec_key: bytes, served_file: bytes) -> bytes:
     return hmac.new(sec_key, hexstr, hashlib.sha256).digest()
 
 
+DUMMY_KEY = "0123456789abcdef"
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--key", default="0123456789abcdef",
-                   help="HMAC key: the device's secKey for a real image. The "
-                        "default is a dummy key used only by the built-in self-test.")
+    p.add_argument("--key", default=None,
+                   help="HMAC key: the device's secKey for a real image. Required "
+                        "with --file, as a flag, SMARTLIFE_SECKEY, or "
+                        "--empty-key -- there is no safe default for a real "
+                        "image (R19: it used to silently fall back to the "
+                        "self-test's dummy key and print that as if it were "
+                        "real). SMARTLIFE_SECKEY avoids putting the real "
+                        "secKey on argv (R20). With no --file, omitting it "
+                        "runs the self-test against the dummy key.")
     p.add_argument("--empty-key", action="store_true",
                    help="use a zero-length key (the un-activated-unit case); overrides --key")
     p.add_argument("--file", default=None)
     a = p.parse_args()
 
-    sec = b"" if a.empty_key else a.key.encode("ascii")
+    key = a.key or os.environ.get("SMARTLIFE_SECKEY")
+    if a.file and not key and not a.empty_key:
+        p.error("--file requires --key, SMARTLIFE_SECKEY, or --empty-key for an "
+                "un-activated unit -- there is no safe default key for a real image")
 
     if a.file:
+        sec = b"" if a.empty_key else key.encode("ascii")
         data = Path(a.file).read_bytes()
         print(compute_file_hmac(sec, data).hex())
         return 0
 
-    # self-test: the dummy --key default over a published served image, so the
+    # self-test: the dummy key over a published served image, so the
     # construction is proven without restating any device secKey.
+    sec = b"" if a.empty_key else (key or DUMMY_KEY).encode("ascii")
     pairs = [
         ("RCZL-r34d-openbeken.bin", "a68b1626e1215c2d16aa0f90513f474b937606d4941b204f9693e29d17e7477b"),
     ]
+    all_hit = True
     for name, target in pairs:
         data = (ROOT / "served-images" / name).read_bytes()
         got = compute_file_hmac(sec, data).hex()
-        status = "HIT" if got == target else "STALE-FILE (target captured from a different build)"
+        hit = got == target
+        all_hit = all_hit and hit
+        status = "HIT" if hit else "STALE-FILE (target captured from a different build)"
         print("%-28s %s\n    computed %s\n    target   %s" % (name, status, got, target))
-    return 0
+    # R35: a mismatch used to return 0 -- the self-test could not fail.
+    return 0 if all_hit else 1
 
 
 if __name__ == "__main__":

@@ -213,7 +213,26 @@ def main():
 
     app = extract_app(a.qio)
     blob = build_container(app)
-    open(a.out, "wb").write(blob)
+
+    if a.validate:
+        ok = validate(app, blob, a.insns)
+        print("VALIDATION:", "PASS" if ok else "FAIL")
+        if not ok:
+            # R18: do not write --out at all on a failed validation -- this
+            # used to write the container BEFORE validating it, so a failed
+            # --validate run still left a bad container sitting at --out
+            # for the next ota_flash/owner_reflash run to pick up.
+            print("  not writing %s (failed validation)" % a.out)
+            return 1
+
+    # R18: write to a temp name and rename only once the content is known
+    # good, so a crash or a failed validation never leaves a partial or bad
+    # container at --out -- the file there is always either absent or whole.
+    tmp_path = a.out + ".tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(blob)
+    os.replace(tmp_path, a.out)
+
     print("built %s (%d bytes; app %d; xz %d; crc32(app)=0x%08x)"
           % (a.out, len(blob), len(app), len(blob) - 64, zlib.crc32(app)))
     print("  word0=0x%08x bin_type=0x%08x bin_start_addr=0x%x buf_size=0x%x patch_length=0x%x"
@@ -223,11 +242,6 @@ def main():
              struct.unpack_from("<I", blob, 0x2C)[0],
              struct.unpack_from("<I", blob, 0x20)[0]))
     print("  sha256:", hashlib.sha256(blob).hexdigest())
-
-    if a.validate:
-        ok = validate(app, blob, a.insns)
-        print("VALIDATION:", "PASS" if ok else "FAIL")
-        return 0 if ok else 1
     return 0
 
 

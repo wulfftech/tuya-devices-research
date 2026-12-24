@@ -15,16 +15,19 @@ with the request's own requestId.
 
 Subcommands:
   build1  --time E --request-id UUID            -> urlencoded body (step1)
-  build2  --time E --request-id UUID --n N --e E --token T --password PW
+  build2  --time E --request-id UUID --n N --e E --token T [--password PW]
+          (password: --password, else SMARTLIFE_PASSWORD, else a hidden prompt)
   envelope --file resp.json --rid RID [--ecode -|VAL]
           -> sign check + AES-GCM + gunzip, prints JSON
 Host for all sends: https://a1-us.lifeaiot.com/api.json (AZ region).
 """
 import argparse
 import base64
+import getpass
 import gzip
 import hashlib
 import json
+import os
 import sys
 
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -101,11 +104,22 @@ def cmd_build1e(args):
     return 0
 
 
+def resolve_password(args):
+    """The Smart Life account password: --password if given, else
+    SMARTLIFE_PASSWORD, else a hidden prompt (R11)."""
+    if args.password:
+        return args.password
+    env = os.environ.get('SMARTLIFE_PASSWORD')
+    if env:
+        return env
+    return getpass.getpass('Smart Life account password (input hidden): ')
+
+
 def _rsa_passwd(args):
     n = int(args.n)
     e = int(args.e)
     pub = rsa.RSAPublicNumbers(e, n).public_key()
-    md5pw = hashlib.md5(args.password.encode('utf-8')).hexdigest()
+    md5pw = hashlib.md5(resolve_password(args).encode('utf-8')).hexdigest()
     ct = pub.encrypt(md5pw.encode('ascii'), padding.PKCS1v15())
     return ct.hex()
 
@@ -209,7 +223,13 @@ def main():
             p.add_argument('--n', required=True)
             p.add_argument('--e', required=True)
             p.add_argument('--token', required=True)
-            p.add_argument('--password', required=True)
+            # R11: this is the Smart Life account password. A required argv
+            # flag put it in shell history and the process list. SMARTLIFE_PASSWORD
+            # or a hidden prompt now take precedence over passing it on argv at all.
+            p.add_argument('--password', default=None,
+                          help='Smart Life account password. Prefer SMARTLIFE_PASSWORD '
+                               'or the hidden prompt over this flag (shell history, '
+                               'process list).')
         p.set_defaults(func={'build1': cmd_build1, 'build1e': cmd_build1e,
                              'build2': cmd_build2, 'build2e': cmd_build2e}[name])
 
