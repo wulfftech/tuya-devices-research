@@ -63,37 +63,28 @@ units run OpenBeken and report to Home Assistant over MQTT.
 
 Start with the page for your device:
 
-- [SERIES-4.md](SERIES-4.md): the reflashable plug, both routes, what is proven,
-  what is not, and ESPHome as a second target.
-- [SERIES-3.md](SERIES-3.md): the plug that does not reflash, and why not.
-- [TH01.md](TH01.md): the battery sensor, the MCU that blocks a normal flash, and
-  the measurement that turns "cut a trace" into "lift one pin".
+| File | What it covers |
+|---|---|
+| [SERIES-4.md](SERIES-4.md) | The reflashable plug, both routes, what is proven, what is not, and ESPHome as a second target. |
+| [SERIES-3.md](SERIES-3.md) | The plug that does not reflash, and why not. |
+| [TH01.md](TH01.md) | The battery sensor, the MCU that blocks a normal flash, and the measurement that turns "cut a trace" into "lift one pin". |
 
 Then the detail:
 
-- [ARCHITECTURE.md](ARCHITECTURE.md): the plug's key material, what each key
-  gates, and the two ways an owner recovers their own keys to reflash.
-- [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md): reading your device's `localKey` and
-  `secKey` in practice, by flash dump or from your Tuya account with the case
-  shut.
-- [HARDWARE.md](HARDWARE.md): module pinout, flash partition map, and the
-  Series 4's confirmed pin roles.
-- [FLASHING.md](FLASHING.md): dumping stock firmware and flashing over serial.
-  **Read the safety section before connecting anything**. This board's power
-  stage is not isolated from mains.
-- [PROVISIONING.md](PROVISIONING.md): getting from "OpenBeken boots" to "relay,
-  button, LED and metering all configured and verified."
-- [ESPHOME.md](ESPHOME.md): the ESPHome config for the Series 4, and which build
-  output to flash.
-- [REFERENCES.md](REFERENCES.md): external sources, and what each settled.
-- [UPSTREAM.md](UPSTREAM.md): what this project has sent back to OpenBeken and
-  ESPHome, and what is still under review.
-- `tools/`: the scripts referenced from the docs above.
-- `images/`: board and module photos referenced from the docs above.
-- [`dump/`](dump/README.md): full flash reads: stock, post-OpenBeken, and the
-  app partition pre-extracted for a disassembler.
-- [`served-images/`](served-images/README.md): the OTA images pushed to real
-  hardware.
+| File | What it covers |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The plug's key material, what each key gates, and the two ways an owner recovers their own keys to reflash. |
+| [KEY-RETRIEVAL.md](KEY-RETRIEVAL.md) | Reading your device's `localKey` and `secKey` in practice, by flash dump or from your Tuya account with the case shut. |
+| [HARDWARE.md](HARDWARE.md) | Module pinout, flash partition map, and the Series 4's confirmed pin roles. |
+| [FLASHING.md](FLASHING.md) | Dumping stock firmware and flashing over serial. **Read the safety section before connecting anything**. This board's power stage is not isolated from mains. |
+| [PROVISIONING.md](PROVISIONING.md) | Getting from "OpenBeken boots" to "relay, button, LED and metering all configured and verified." |
+| [ESPHOME.md](ESPHOME.md) | The ESPHome config for the Series 4, and which build output to flash. |
+| [REFERENCES.md](REFERENCES.md) | External sources, and what each settled. |
+| [UPSTREAM.md](UPSTREAM.md) | What this project has sent back to OpenBeken and ESPHome, and what is still under review. |
+| `tools/` | The scripts referenced from the docs above. |
+| `images/` | Board and module photos referenced from the docs above. |
+| [`dump/`](dump/README.md) | Full flash reads: stock, post-OpenBeken, and the app partition pre-extracted for a disassembler. |
+| [`served-images/`](served-images/README.md) | The OTA images pushed to real hardware. |
 
 ![The board with the T1-2S-NL module removed: both relays, the BL0942 metering section, and the non-isolated power stage](images/board-overall.jpg)
 
