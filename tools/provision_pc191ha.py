@@ -104,6 +104,20 @@ class ProvisionFailed(Exception):
     pass
 
 
+def _safe_path(path):
+    """`path` with any query string dropped, for an error message.
+
+    R10: /cfg_wifi_set is called as a GET with the Wi-Fi password in the
+    query string (see the --wifi-ssid handler below); every error message
+    in this class used to include the raw path, so a timeout or non-200 on
+    that one call printed the password in clear on stderr. Every error
+    message here goes through this helper instead of the raw path, not
+    just the Wi-Fi one, since the next endpoint to carry a secret in its
+    query string should not need its own fix.
+    """
+    return path.split("?", 1)[0]
+
+
 class ObkHttp(object):
     def __init__(self, host, port, timeout):
         self.base = "http://%s:%d" % (host, port)
@@ -123,18 +137,18 @@ class ObkHttp(object):
                 body = b""
             return e.code, body
         except (urllib.error.URLError, socket.timeout, OSError) as e:
-            raise ProvisionFailed("HTTP connection failed on %s: %s" % (path, e))
+            raise ProvisionFailed("HTTP connection failed on %s: %s" % (_safe_path(path), e))
 
     def get(self, path):
         code, body = self._request("GET", path)
         if code != 200:
-            raise ProvisionFailed("HTTP %d from %s: %s" % (code, path, body[:200]))
+            raise ProvisionFailed("HTTP %d from %s: %s" % (code, _safe_path(path), body[:200]))
         return body.decode("utf-8", "replace")
 
     def get_bytes(self, path):
         code, body = self._request("GET", path)
         if code != 200:
-            raise ProvisionFailed("HTTP %d from %s: %s" % (code, path, body[:200]))
+            raise ProvisionFailed("HTTP %d from %s: %s" % (code, _safe_path(path), body[:200]))
         return body
 
     def get_json(self, path):
@@ -142,12 +156,12 @@ class ObkHttp(object):
         try:
             return json.loads(text)
         except ValueError:
-            raise ProvisionFailed("non-JSON reply from %s: %r" % (path, text[:120]))
+            raise ProvisionFailed("non-JSON reply from %s: %r" % (_safe_path(path), text[:120]))
 
     def post(self, path, data_bytes):
         code, body = self._request("POST", path, data=data_bytes)
         if code != 200:
-            raise ProvisionFailed("HTTP %d from %s: %s" % (code, path, body[:200]))
+            raise ProvisionFailed("HTTP %d from %s: %s" % (code, _safe_path(path), body[:200]))
         return body.decode("utf-8", "replace")
 
     def cm(self, cmnd):
@@ -305,7 +319,18 @@ def read_config(http):
     }
 
 
-def restart_and_wait(http):
+def restart_and_wait(http, prior_uptime=None):
+    """Wait for the unit to answer after /index?restart=1.
+
+    R24: used to return on the first /api/info reply that had a `build`
+    field -- but the unit can keep answering from its OLD boot for a
+    moment before the restart actually takes effect, so a restart that
+    never happened (or hadn't happened yet) was reported as "survived the
+    restart" on the strength of a read against the unchanged boot.
+    `prior_uptime`, when given, makes the wait require the reply's own
+    `uptime_s` to be lower than it, which can only be true after a real
+    reboot.
+    """
     try:
         http.get("/index?restart=1")
     except ProvisionFailed:
@@ -316,7 +341,10 @@ def restart_and_wait(http):
         try:
             info = http.get_json("/api/info")
             if "build" in info:
-                return info
+                new_uptime = info.get("uptime_s")
+                if prior_uptime is None or (
+                        new_uptime is not None and new_uptime < prior_uptime):
+                    return info
         except ProvisionFailed:
             pass
         time.sleep(1.0)
@@ -507,7 +535,7 @@ def main():
 
         if will_restart:
             print("restarting ...")
-            info3 = restart_and_wait(http)
+            info3 = restart_and_wait(http, prior_uptime=info.get("uptime_s"))
             check_target(info3, expect_mac=a.expect_mac)
             print("  back: uptime_s=%s startcmd=%r" % (info3.get("uptime_s"), info3.get("startcmd")))
             pins_after = with_read_retry("post-restart pin-map", lambda: read_pins_safe(http))
@@ -611,14 +639,21 @@ def main():
             cal_ok = cal_after == cfg_before["power_cal"]
             cal_changed = False
         else:
-            cal_ok = cal_after < 0
+            # R28: a merely-negative stored value does not prove this
+            # PowerSet changed anything -- a no-op write that leaves an
+            # already-negative value in place used to pass. Require the
+            # value to have actually moved too.
             cal_changed = cal_after != cfg_before["power_cal"]
+            cal_ok = cal_after < 0 and cal_changed
         row("power cal (stored float)",
             "unchanged %.7f (%s)" % (cfg_before["power_cal"], "negative" if cfg_before["power_cal"] < 0 else "positive"),
             "%.7f (%s)" % (cal_after, "negative" if cal_after < 0 else "positive"), cal_ok, cal_changed)
     else:
         row("change counter", "n/a", "n/a", True, False)
-        row("power cal (stored float)", "n/a", "n/a", True, False)
+        # R28: an unreadable config blob cannot prove a requested
+        # calibration took effect -- "n/a" used to PASS unconditionally
+        # even when --power-set was given and so needed proof.
+        row("power cal (stored float)", "n/a", "n/a", a.power_set is None, False)
     if a.name is not None:
         row("short name", a.name, short_name_final, short_name_final == a.name, True)
         row("channel label", a.name, "written (no HTTP read-back exists)", True, True)

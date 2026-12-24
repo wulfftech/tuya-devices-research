@@ -78,7 +78,13 @@ EXIT = {"HEALTHY": 0, "WEDGED": 2, "BRICKED": 3, "UNKNOWN": 4}
 
 
 def ping(host, timeout_ms=1200):
-    """True if the host answers ICMP. Windows and POSIX flag names differ."""
+    """True if the host answers ICMP. Windows and POSIX flag names differ.
+
+    R34: the exit code alone is not reliable -- on Windows, `ping` also
+    exits 0 for "Destination host unreachable" (an ICMP error reply, not an
+    echo reply), so a genuinely dead unit could read the same as a live one.
+    A real echo reply is the only case that prints `TTL=`.
+    """
     if os.name == "nt":
         cmd = ["ping", "-n", "2", "-w", str(timeout_ms), host]
     else:
@@ -87,7 +93,10 @@ def ping(host, timeout_ms=1200):
         r = subprocess.run(cmd, capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return False
-    return r.returncode == 0
+    if r.returncode != 0:
+        return False
+    out = (r.stdout or b"").decode("utf-8", "replace")
+    return "ttl=" in out.lower()
 
 
 def arp(host):
@@ -235,7 +244,12 @@ def discovery(host, wait):
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     except ImportError:
-        return False
+        # R33: this used to return False, the same value as "probe sent, no
+        # valid reply seen" -- so a missing dependency and a genuinely silent
+        # unit were indistinguishable, and a healthy unit read as UNKNOWN
+        # "discovery did not answer" purely because this machine lacked the
+        # package. None means the check could not run at all.
+        return None
     my_ip = _local_ip_for(host)
     if not my_ip:
         return False          # no local IP to seal in as the reply target
@@ -352,12 +366,21 @@ def classify(host, wait):
 
     if res["tcp_6668"] == "open":
         res["discovery"] = discovery(host, max(2.0, wait))
-        verdict = "HEALTHY" if res["discovery"] else "UNKNOWN"
-        if not res["discovery"]:
-            res["note"] = ("LAN control plane is bound but discovery did not "
-                           "answer; a unit can be healthy without responding "
-                           "to this exact probe, so do not call this a failure "
-                           "on its own")
+        if res["discovery"] is None:
+            # R33: distinct from "probed, got nothing" -- the check never ran.
+            verdict = "UNKNOWN"
+            res["note"] = ("discovery not run: the `cryptography` package is "
+                           "not importable on this machine, so the UDP-7000 "
+                           "probe could not be sealed or opened -- install it "
+                           "and re-run before drawing any conclusion from this "
+                           "field")
+        else:
+            verdict = "HEALTHY" if res["discovery"] else "UNKNOWN"
+            if not res["discovery"]:
+                res["note"] = ("LAN control plane is bound but discovery did not "
+                               "answer; a unit can be healthy without responding "
+                               "to this exact probe, so do not call this a failure "
+                               "on its own")
     elif unreachable:
         res["discovery"] = False
         verdict = "UNKNOWN"
