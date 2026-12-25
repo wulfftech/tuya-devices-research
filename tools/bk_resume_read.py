@@ -23,25 +23,21 @@ import time
 
 import serial
 
-_orig_open = serial.Serial.open
-
-
-def open_released(self):
-    self.dtr = False
-    self.rts = False
-    _orig_open(self)
-
-
-serial.Serial.open = open_released
-
-from bk7231tools.serial import BK7231Serial  # noqa: E402  after the patch
-
-PORT = sys.argv[1] if len(sys.argv) > 1 else "COM6"
-OUT = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "dump/stock-full-2MiB.bin")
-BAUD = int(sys.argv[3]) if len(sys.argv) > 3 else 230400
 FLASH = 0x200000
-PART = OUT.with_suffix(".part")
-NEXT = OUT.with_suffix(".next")
+
+
+def release_dtr_rts_on_open():
+    """Patch pyserial so every port opens with DTR/RTS released. Only a real
+    run calls this: importing the module must not change pyserial for the
+    whole process."""
+    orig_open = serial.Serial.open
+
+    def open_released(self):
+        self.dtr = False
+        self.rts = False
+        orig_open(self)
+
+    serial.Serial.open = open_released
 
 
 def refuse_if_out_exists(out, part, next_):
@@ -102,18 +98,22 @@ def check_resume_identity(id_path, addr, current_flash_id):
     id_path.write_text(current_flash_id)
 
 
-def run():
+def run(port, out, baud):
     """The actual dump. Pulled out from module level (it used to run on
     `import`) so the helper functions above can be unit-tested by importing
     this file without opening a real serial port."""
-    bk = BK7231Serial(PORT, baudrate=BAUD, link_timeout=90.0, cmnd_timeout=0.6, link_baudrate=115200)
+    from bk7231tools.serial import BK7231Serial  # after main() patches pyserial
+
+    part = out.with_suffix(".part")
+    next_ = out.with_suffix(".next")
+    bk = BK7231Serial(port, baudrate=baud, link_timeout=90.0, cmnd_timeout=0.6, link_baudrate=115200)
     # Stock is 20 retries at ~1s each; re-linking is faster than waiting that out.
     bk.read_retries = 0
 
-    refuse_if_out_exists(OUT, PART, NEXT)
+    refuse_if_out_exists(out, part, next_)
 
-    id_path = _state_identity_path(NEXT)
-    buf, addr = load_resume_state(PART, NEXT, FLASH)
+    id_path = _state_identity_path(next_)
+    buf, addr = load_resume_state(part, next_, FLASH)
     print(f"resuming at 0x{addr:06X}" if addr else "starting at 0x000000", flush=True)
 
     linked = False
@@ -133,8 +133,8 @@ def run():
             buf[addr : addr + 0x1000] = bk.flash_read_4k(addr, crc_check=True)
             addr += 0x1000
             if addr % 0x10000 == 0 or addr == FLASH:
-                PART.write_bytes(buf)
-                NEXT.write_text(str(addr))
+                part.write_bytes(buf)
+                next_.write_text(str(addr))
                 print(f"0x{addr:06X} ({addr * 100 // FLASH}%)  links={links} fails={fails}", flush=True)
         except Exception as e:
             fails += 1
@@ -142,16 +142,24 @@ def run():
                 print(f"  dropped at 0x{addr:06X}: {type(e).__name__}: {str(e)[:60]}", flush=True)
             linked = False
             if fails > 400:
-                PART.write_bytes(buf)
-                NEXT.write_text(str(addr))
+                part.write_bytes(buf)
+                next_.write_text(str(addr))
                 sys.exit("too many failures, progress saved")
 
-    OUT.write_bytes(buf)
-    PART.unlink(missing_ok=True)
-    NEXT.unlink(missing_ok=True)
+    out.write_bytes(buf)
+    part.unlink(missing_ok=True)
+    next_.unlink(missing_ok=True)
     id_path.unlink(missing_ok=True)
-    print(f"done: {OUT} ({len(buf)} bytes) in {time.time() - t_start:.0f}s, links={links}, fails={fails}")
+    print(f"done: {out} ({len(buf)} bytes) in {time.time() - t_start:.0f}s, links={links}, fails={fails}")
+
+
+def main():
+    port = sys.argv[1] if len(sys.argv) > 1 else "COM6"
+    out = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "dump/stock-full-2MiB.bin")
+    baud = int(sys.argv[3]) if len(sys.argv) > 3 else 230400
+    release_dtr_rts_on_open()
+    run(port, out, baud)
 
 
 if __name__ == "__main__":
-    run()
+    main()
