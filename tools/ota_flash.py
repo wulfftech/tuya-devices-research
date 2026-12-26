@@ -272,12 +272,11 @@ def preflight(blob):
     checks specific to this tool's job: this container must actually be
     RCZL/OpenBeken, and its payload must be a LOGICAL app at the right base
     -- `build_m3_openbeken_image.assert_app_anchors()` is what rejects
-    served-images/RCZL.bin (the stock app one page low, see LAN-OTA-PROTOCOL.md)
-    instead of accepting anything that merely has the right header fields
-    (R4: this preflight used to check only the magic and the xz container,
-    never the app form or load base, so that wrong-form image passed here
-    and was only caught -- by luck -- by ota_flash's own word0 check, which a
-    hand-built container could still satisfy). Returns the decompressed app.
+    a stock app taken one page low (see LAN-OTA-PROTOCOL.md) instead of accepting
+    anything that merely has the right header fields (R4: this preflight used to
+    check only the magic and the xz container, never the app form or load base).
+    served-images/stock-app-sample-DO-NOT-FLASH.bin has such a payload; its
+    header fails the word0 check first. Returns the decompressed app.
     """
     app = sh.validate_container(blob)
     bin_type = struct.unpack_from("<I", blob, 0x04)[0]

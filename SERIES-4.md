@@ -108,5 +108,5 @@ successful OpenBeken flash as wedged.
 - [FLASHING.md](FLASHING.md): the serial route, and the mains safety rules.
 - [PROVISIONING.md](PROVISIONING.md): relay, button, LED and metering after
   the flash.
-- [`served-images/`](served-images/README.md): the containers actually pushed
-  to hardware.
+- [`served-images/`](served-images/README.md): the OTA containers, and one stock
+  firmware sample that must not be flashed.

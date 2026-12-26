@@ -2,6 +2,8 @@
 
 No device, no cloud account, no network.
 """
+import lzma
+import pathlib
 import struct
 
 import pytest
@@ -9,6 +11,8 @@ import pytest
 import build_m3_openbeken_image as bm
 import ota_flash
 import wedge_healthcheck as whc
+
+SERVED = pathlib.Path(__file__).resolve().parent.parent / "served-images"
 
 
 def _anchored_app(good=True):
@@ -34,15 +38,34 @@ def test_preflight_rejects_wrong_form_app(tmp_path):
     # R4: a container whose header fields are all internally consistent
     # (word0/bin_type/bin_start_addr/buf_size/crc -- the only things the
     # pre-fix preflight checked) but whose payload is NOT a logical BK7238
-    # app at the right base -- the exact shape of served-images/RCZL.bin
-    # (R3: the stock app, one page low). validate_container() alone cannot
-    # catch this: the CRCs are computed from the payload itself, so a
-    # container built around ANY payload is internally self-consistent.
+    # app at the right base -- the payload shape of the stock sample in
+    # served-images/ (R3: the stock app, one page low). validate_container()
+    # alone cannot catch this: the CRCs are computed from the payload itself,
+    # so a container built around ANY payload is internally self-consistent.
     # Only assert_app_anchors(), called from preflight(), catches it.
     app = _anchored_app(good=False)
     blob = bm.build_container(app)
     with pytest.raises(SystemExit):
         ota_flash.preflight(blob)
+
+
+def _served(name):
+    return (SERVED / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", ["RCZL-r34d-openbeken.bin",
+                                  "RCZL-unit3-noop-fixed.bin"])
+def test_preflight_accepts_the_published_images(name):
+    ota_flash.preflight(_served(name))
+
+
+def test_preflight_rejects_the_published_stock_sample():
+    blob = _served("stock-app-sample-DO-NOT-FLASH.bin")
+    with pytest.raises(SystemExit):
+        ota_flash.preflight(blob)
+    # Its payload fails on its own too, whatever header it is wrapped in.
+    with pytest.raises(SystemExit):
+        ota_flash.preflight(bm.build_container(lzma.decompress(blob[64:])))
 
 
 def test_preflight_rejects_non_openbeken_bin_type(tmp_path):

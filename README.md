@@ -84,7 +84,7 @@ Then the detail:
 | `tools/` | The scripts referenced from the docs above. |
 | `images/` | Board and module photos referenced from the docs above. |
 | [`dump/`](dump/README.md) | Full flash reads: stock, post-OpenBeken, and the app partition pre-extracted for a disassembler. |
-| [`served-images/`](served-images/README.md) | The OTA images pushed to real hardware. |
+| [`served-images/`](served-images/README.md) | OTA containers, and one stock firmware sample that must not be flashed. |
 
 ![The board with the T1-2S-NL module removed: both relays, the BL0942 metering section, and the non-isolated power stage](images/board-overall.jpg)
 
