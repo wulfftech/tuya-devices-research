@@ -2,15 +2,15 @@
 
 | Project | Change | Where | Status |
 |---|---|---|---|
-| OpenBeken | AP fallback when Wi-Fi never connects | [PR #2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366), branch `wifi-never-connected-ap-fallback` | Opened 2026-12-26. One failing check |
-| OpenBeken | Plain `LED` role blinks while the open AP is up | branch `ap-mode-plain-led-blink` | Not sent: fails an upstream test |
+| OpenBeken | AP fallback when Wi-Fi never connects | [PR #2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366), branch `wifi-never-connected-ap-fallback` | Opened 2026-12-26 |
+| OpenBeken | Plain `LED` role blinks while the open AP is up (flag 52, off by default) | [PR #2367](https://github.com/openshwprojects/OpenBK7231T_App/pull/2367), branch `ap-mode-plain-led-blink` | Opened 2026-12-26 |
 | OpenBeken | `ENABLE_DRIVER_BL0942` dropped under the default variant | issue, written up | Not submitted |
 | ESPHome / LibreTiny | Say which BK7238 build output is the app | no PR | Idea only |
 | Cloudcutter | Hardware confirmation for the 2.1.8 TuyaMCU sensor profile | issue, written up | Not submitted |
 | Cloudcutter | Sticky AP suffix never reappears on some profiles | issue, written up | Needs a repro on `main` first |
 
-Both OpenBeken branches build for BK7238. The fallback and the LED blink have run on hardware; the two
-fixes made in review haven't yet.
+Both OpenBeken branches build for BK7238 and pass the simulator tests. Early versions of the fallback and the
+LED blink have run on hardware. The fallback's connected-once flag, the LED restore and flag 52 haven't yet.
 
 ## OpenBeken
 
@@ -29,8 +29,8 @@ The same branch guards a second countdown in `Main_OnEverySecond`. It calls
 `Main_ConnectToWiFiNow()`, which clears AP mode unconditionally, so without the guard it pulls the
 radio back into STA a few seconds after the fallback opens.
 
-Opened as [#2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366). One check fails: in the ESP32-C3 2M
-build the app overflows its partition by 144 bytes.
+Opened as [#2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366). The ESP32-C3 2M
+build has no flash left for it, so it's left out there (`ENABLE_WIFI_AP_FALLBACK`).
 
 ### Plain `LED` role blinks while the open AP is up
 
@@ -41,8 +41,8 @@ The restore on exit is the fiddly part. Nothing re-asserts a channel on its own,
 the LED stays wherever the last blink left it, and `CHANNEL_Set` can't do it because it ignores a
 value that hasn't changed. The restore drives the pin directly.
 
-Not sent. It fails upstream's `Test_MultiplePinsOnChannel` on current `main`: the simulator boots in AP mode, so the
-blink overrides the pin the test is checking.
+Opened as [#2367](https://github.com/openshwprojects/OpenBK7231T_App/pull/2367), behind flag 52 and off by default. The ESP32-C3 2M build
+leaves it out too (`ENABLE_LED_BLINK_IN_AP_MODE`).
 
 ### `ENABLE_DRIVER_BL0942` is undefined under the default variant
 
