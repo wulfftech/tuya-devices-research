@@ -2,14 +2,14 @@
 
 | Project | Change | Where | Status |
 |---|---|---|---|
-| OpenBeken | AP fallback when Wi-Fi never connects | branch `wifi-never-connected-ap-fallback` | Ready, not submitted |
-| OpenBeken | Plain `LED` role blinks while the open AP is up | branch `ap-mode-plain-led-blink` | Ready, not submitted |
+| OpenBeken | AP fallback when Wi-Fi never connects | [PR #2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366), branch `wifi-never-connected-ap-fallback` | Opened 2026-12-26. One failing check |
+| OpenBeken | Plain `LED` role blinks while the open AP is up | branch `ap-mode-plain-led-blink` | Not sent: fails an upstream test |
 | OpenBeken | `ENABLE_DRIVER_BL0942` dropped under the default variant | issue, written up | Not submitted |
 | ESPHome / LibreTiny | Say which BK7238 build output is the app | no PR | Idea only |
 | Cloudcutter | Hardware confirmation for the 2.1.8 TuyaMCU sensor profile | issue, written up | Not submitted |
 | Cloudcutter | Sticky AP suffix never reappears on some profiles | issue, written up | Needs a repro on `main` first |
 
-Both OpenBeken branches build. The fallback and the LED blink have run on hardware; the two
+Both OpenBeken branches build for BK7238. The fallback and the LED blink have run on hardware; the two
 fixes made in review haven't yet.
 
 ## OpenBeken
@@ -29,6 +29,9 @@ The same branch guards a second countdown in `Main_OnEverySecond`. It calls
 `Main_ConnectToWiFiNow()`, which clears AP mode unconditionally, so without the guard it pulls the
 radio back into STA a few seconds after the fallback opens.
 
+Opened as [#2366](https://github.com/openshwprojects/OpenBK7231T_App/pull/2366). One check fails: in the ESP32-C3 2M
+build the app overflows its partition by 144 bytes.
+
 ### Plain `LED` role blinks while the open AP is up
 
 The plain `LED` role has no AP-mode awareness: it's only driven by `CHANNEL_Set` when its channel
@@ -37,6 +40,9 @@ changes. This blinks it on the same cadence as the WifiLED role while the AP is 
 The restore on exit is the fiddly part. Nothing re-asserts a channel on its own, so without it
 the LED stays wherever the last blink left it, and `CHANNEL_Set` can't do it because it ignores a
 value that hasn't changed. The restore drives the pin directly.
+
+Not sent. It fails upstream's `Test_MultiplePinsOnChannel` on current `main`: the simulator boots in AP mode, so the
+blink overrides the pin the test is checking.
 
 ### `ENABLE_DRIVER_BL0942` is undefined under the default variant
 
